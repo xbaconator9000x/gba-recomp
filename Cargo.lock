@@ -1460,6 +1460,7 @@ version = "0.2.0"
 dependencies = [
  "armv4t",
  "libc",
+ "sha2",
  "windows-sys 0.59.0",
 ]
 

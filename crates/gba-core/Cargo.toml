@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "GBA machine model: ARM7TDMI interpreter, memory map, hardware"
 
+[features]
+experimental-snapshots = ["dep:sha2"]
+
 [dependencies]
+sha2 = { version = "0.11", optional = true }
 armv4t = { path = "../armv4t" }
 
 # Host clock for the cartridge RTC, per platform. Unix uses libc's

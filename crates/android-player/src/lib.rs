@@ -16,6 +16,10 @@ pub struct Player {
     native: Option<NativeProgram>,
     pub blocks_run: u64,
     pub fallback_steps: u64,
+    rewind: gba_core::state::RewindBuffer,
+    rewind_enabled: bool,
+    since_capture: u32,
+    rewind_error: Option<String>,
 }
 impl Player {
     pub fn new(rom: Vec<u8>, save_path: PathBuf) -> Result<Self, String> {
@@ -35,7 +39,7 @@ impl Player {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
-        Ok(Self { machine, save_path, last_saved, native: None, blocks_run: 0, fallback_steps: 0 })
+        Ok(Self { machine, save_path, last_saved, native: None, blocks_run: 0, fallback_steps: 0, rewind: Default::default(), rewind_enabled: false, since_capture: 0, rewind_error: None })
     }
 
     pub fn enable_native(&mut self, path: &std::path::Path) -> Result<usize,String> {
@@ -62,7 +66,112 @@ impl Player {
         let count = self.machine.bus.audio_buf.len().min(audio.len()) & !1;
         audio[..count].copy_from_slice(&self.machine.bus.audio_buf[..count]);
         self.machine.bus.audio_buf.clear();
+        if self.rewind_enabled {
+            self.since_capture+=1;
+            if self.since_capture>=30 {
+                self.since_capture=0;
+                if let Err(e)=self.rewind.capture(&self.machine){
+                    self.rewind_enabled=false;self.rewind.clear();self.rewind_error=Some(e);
+                }
+            }
+        }
         Ok(count)
+    }
+
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.save()?;
+        let mut replacement=Machine::new(self.machine.bus.rom.clone());
+        match fs::read(&self.save_path) {
+            Ok(backup)=>{
+                if replacement.bus.save_data().map(|d|d.len())!=Some(backup.len()){return Err("Save size changed".into());}
+                replacement.bus.load_save_data(&backup); self.last_saved=Some(backup);
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{self.last_saved=None;}
+            Err(e)=>return Err(e.to_string())
+        }
+        self.machine=replacement;
+        self.blocks_run=0; self.fallback_steps=0;self.rewind.clear();self.since_capture=0;
+        Ok(())
+    }
+
+    fn slot_path(&self,slot:u32)->Result<PathBuf,String>{
+        if slot>4{return Err("Invalid save state slot".into())}
+        Ok(self.save_path.with_extension(format!("slot{}.rcstate",slot+1)))
+    }
+    pub fn slot_mask(&self)->u32{
+        (0..5).fold(0,|flags,n|if self.slot_path(n).map(|p|p.is_file()).unwrap_or(false){flags|1<<n}else{flags})
+    }
+    pub fn save_slot(&self,slot:u32)->Result<(),String>{
+        let path=self.slot_path(slot)?;
+        let bytes=self.machine.save_state()?;
+        let tmp=path.with_extension("rcstate.tmp");
+        let mut f=fs::File::create(&tmp).map_err(|e|e.to_string())?;
+        f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+        fs::rename(tmp,path).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+    /// Preserve the real cartridge save before installing a snapshot. Restored
+    /// backup bytes become the autosave comparison baseline, not the disk file.
+    pub fn load_slot(&mut self,slot:u32)->Result<(),String>{
+        let path=self.slot_path(slot)?;
+        if fs::metadata(&path).map_err(|e|e.to_string())?.len()>gba_core::state::MAX_STATE as u64{return Err("State file exceeds size limit".into())}
+        let state=fs::read(path).map_err(|e|e.to_string())?;
+        let mut candidate=Machine::new(self.machine.bus.rom.clone());
+        candidate.load_state(&state)?;
+        self.save()?;
+        self.machine=candidate; self.last_saved=self.machine.bus.save_data().map(|d|d.to_vec());
+        self.rewind.clear(); self.since_capture=0;
+        Ok(())
+    }
+    pub fn set_rewind(&mut self, enabled:bool)->Result<(),String>{
+        if enabled && !self.rewind_enabled{self.machine.save_state()?;}
+        if enabled!=self.rewind_enabled {self.rewind.clear();self.since_capture=0;}
+        self.rewind_enabled=enabled;self.rewind_error=None;Ok(())
+    }
+    pub fn rewind_samples(&self)->usize{self.rewind.len()}
+    pub fn rewind_steps(&mut self,samples:usize)->Result<usize,String>{
+        if let Some(e)=self.rewind_error.as_ref(){return Err(e.clone())}
+        if !self.rewind_enabled||self.rewind.is_empty(){return Ok(0)}
+        self.save()?;
+        let n=self.rewind.rewind_steps(&mut self.machine,samples)?;
+        if n>0{self.last_saved=self.machine.bus.save_data().map(|d|d.to_vec());self.since_capture=0;}
+        Ok(n)
+    }
+
+    /// Return current cartridge backup bytes, not a whole-machine save state.
+    pub fn export_save(&mut self) -> Result<Vec<u8>, String> {
+        self.save()?;
+        self.machine.bus.save_data().map(|b| b.to_vec()).ok_or("This cartridge has no detected save medium".into())
+    }
+
+    /// Import exactly the detected backup size. Preserve the current .sav in a
+    /// separate private backup before replacing it; reset the cartridge while
+    /// retaining only the native code generated from the identical ROM.
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.machine.bus.save_data().map(|d| d.len()) != Some(bytes.len()) {
+            return Err("Imported save size does not match this cartridge".into());
+        }
+        let mut replacement = Machine::new(self.machine.bus.rom.clone());
+        replacement.bus.load_save_data(bytes);
+        self.save()?;
+        match fs::read(&self.save_path) {
+        Ok(old) => {
+            let backup = self.save_path.with_extension(format!("sav.backup.{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos()));
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&backup).map_err(|e|e.to_string())?;
+            file.write_all(&old).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}
+        Err(e)=>return Err(e.to_string()),
+        }
+        let tmp = self.save_path.with_extension("sav.import.tmp");
+        let mut f = fs::File::create(&tmp).map_err(|e|e.to_string())?;
+        f.write_all(bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+        fs::rename(&tmp,&self.save_path).map_err(|e|e.to_string())?;
+        self.machine = replacement;
+        self.last_saved = Some(bytes.to_vec());
+        self.blocks_run=0;
+        self.fallback_steps=0; self.rewind.clear();self.since_capture=0;
+        Ok(())
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -141,6 +250,69 @@ mod jni_bridge {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeExportSave(mut env: JNIEnv, _: JClass) -> jni::sys::jbyteArray {
+        let result = (|| -> Result<Vec<u8>, String> {
+            let mut guard=PLAYER.lock().map_err(|_|"Player lock failed".to_string())?;
+            guard.as_mut().ok_or("No cartridge loaded".to_string())?.export_save()
+        })();
+        match result {
+            Ok(data) => match env.byte_array_from_slice(&data) {
+                Ok(a)=>a.into_raw(),
+                Err(e)=>{fail(&mut env,e.to_string());std::ptr::null_mut()}
+            },
+            Err(e)=>{fail(&mut env,e);std::ptr::null_mut()}
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeImportSave(mut env: JNIEnv, _: JClass, input: JByteArray) -> jint {
+        let result=(|| -> Result<(), String> {
+            let n=env.get_array_length(&input).map_err(|e|e.to_string())?;
+            if n<=0 || n>1024*1024{return Err("Invalid cartridge save size".into())}
+            let data=env.convert_byte_array(input).map_err(|e|e.to_string())?;
+            let mut guard=PLAYER.lock().map_err(|_|"Player lock failed".to_string())?;
+            guard.as_mut().ok_or("No cartridge loaded".to_string())?.import_save(&data)
+        })();
+        match result {Ok(())=>0,Err(e)=>fail(&mut env,e)}
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeReset(mut env: JNIEnv, _: JClass) -> jint {
+        let result=PLAYER.lock().map_err(|_|"Player lock failed".to_string()).and_then(|mut g|g.as_mut().ok_or("No cartridge loaded".to_string())?.reset());
+        match result {Ok(())=>0,Err(e)=>fail(&mut env,e)}
+    }
+
+    fn on_player(env:&mut JNIEnv, operation: impl FnOnce(&mut Player)->Result<jint,String>)->jint {
+        let result=PLAYER.lock().map_err(|_|"Player lock failed".to_string())
+            .and_then(|mut g|operation(g.as_mut().ok_or("No cartridge loaded".to_string())?));
+        match result { Ok(v)=>v,Err(e)=>fail(env,e) }
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeSlotMask(mut env:JNIEnv,_:JClass)->jint{
+        on_player(&mut env,|p|Ok(p.slot_mask() as jint))
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeSaveSlot(mut env:JNIEnv,_:JClass,slot:jint)->jint{
+        on_player(&mut env,|p|{p.save_slot(slot as u32)?;Ok(0)})
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeLoadSlot(mut env:JNIEnv,_:JClass,slot:jint)->jint{
+        on_player(&mut env,|p|{p.load_slot(slot as u32)?;Ok(0)})
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeRewindEnable(mut env:JNIEnv,_:JClass,enable:jint)->jint{
+        on_player(&mut env,|p|{p.set_rewind(enable!=0)?;Ok(0)})
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeRewindAvailable(mut env:JNIEnv,_:JClass)->jint{
+        on_player(&mut env,|p|Ok(p.rewind_samples() as jint))
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeRewind(mut env:JNIEnv,_:JClass,steps:jint)->jint{
+        on_player(&mut env,|p|Ok(p.rewind_steps(steps.clamp(1,32) as usize)? as jint))
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeSave(mut env: JNIEnv, _: JClass) -> jint {
         let result = PLAYER.lock().map_err(|_| "Player lock failed".to_string())
             .and_then(|mut g| if let Some(p) = g.as_mut() { p.save() } else { Ok(()) });
@@ -201,4 +373,52 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(),[1,2,3]);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn import_export_retains_old_file_and_cold_reopens() {
+        let mut r=rom(); r[0x300..0x30d].copy_from_slice(b"FLASH1M_V103\0");
+        let dir=std::env::temp_dir().join(format!("gba-import-test-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("test.sav");
+        let mut old=vec![0xff;131072]; old[123]=0x42;
+        fs::write(&path,&old).unwrap();
+        let mut p=Player::new(r.clone(),path.clone()).unwrap();
+        assert_eq!(p.export_save().unwrap(),old);
+        assert!(p.import_save(&[1,2,3]).is_err());
+        assert_eq!(fs::read(&path).unwrap(),old);
+        let mut next=old.clone();next[123]=0x17;
+        p.import_save(&next).unwrap();
+        assert_eq!(p.export_save().unwrap(),next);
+        assert_eq!(Player::new(r,path.clone()).unwrap().export_save().unwrap(),next);
+        let backups:Vec<_>=fs::read_dir(&dir).unwrap().map(|e|e.unwrap().path()).filter(|p|p.file_name().unwrap().to_string_lossy().contains("backup")).collect();
+        assert_eq!(backups.len(),1);
+        assert_eq!(fs::read(&backups[0]).unwrap(),old);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn slots_and_rewind_do_not_replace_cartridge_save() {
+        let mut r=rom();r[0x300..0x30d].copy_from_slice(b"FLASH1M_V103\0");
+        let dir=std::env::temp_dir().join(format!("gba-state-test-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("test.sav");
+        let mut a=vec![0xff;131072];a[15]=0x42;fs::write(&path,&a).unwrap();
+        let mut p=Player::new(r,path.clone()).unwrap();
+        p.save_slot(0).unwrap();assert_eq!(p.slot_mask(),1);
+        p.set_rewind(true).unwrap();
+        p.rewind.capture(&p.machine).unwrap();
+        let mut b=a.clone();b[15]=0x99;
+        p.machine.bus.load_save_data(&b);p.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(),b);
+        assert_eq!(p.rewind_steps(1).unwrap(),1);p.save().unwrap();
+        assert_eq!(p.machine.bus.save_data().unwrap(),a);
+        assert_eq!(fs::read(&path).unwrap(),b);
+        p.load_slot(0).unwrap();p.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(),b);
+        p.reset().unwrap();assert_eq!(p.machine.bus.save_data().unwrap(),b);
+        p.set_rewind(true).unwrap();
+        p.rewind.capture(&p.machine).unwrap();p.machine.bus.load_save_data(&a);p.rewind.capture(&p.machine).unwrap();
+        assert_eq!(p.rewind_steps(2).unwrap(),2); assert_eq!(p.machine.bus.save_data().unwrap(),b);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }

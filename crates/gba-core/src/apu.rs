@@ -431,3 +431,107 @@ mod tests {
         assert_eq!(got, want);
     }
 }
+
+#[cfg(feature = "experimental-snapshots")]
+
+/// Snapshot support (see `crate::state`). The PSG is all phase: duty
+/// position, envelope timers, the noise LFSR. Restoring a game without it
+/// would leave every playing note wrong until the driver retriggered it.
+#[cfg(feature = "experimental-snapshots")]
+impl Envelope {
+    fn save_state(&self, w: &mut crate::state::Writer) {
+        w.u8(self.volume);
+        w.bool(self.increase);
+        w.u8(self.period);
+        w.u32(self.timer);
+    }
+
+    fn load_state(&mut self, r: &mut crate::state::Reader) -> Result<(), String> {
+        self.volume = r.u8()?;
+        self.increase = r.bool()?;
+        self.period = r.u8()?;
+        self.timer = r.u32()?;
+        if self.volume > 15 || self.period > 7 || self.timer > 1000 { return Err("invalid envelope".into()); }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "experimental-snapshots")]
+impl Square {
+    fn save_state(&self, w: &mut crate::state::Writer) {
+        w.bool(self.on);
+        w.usize(self.duty);
+        w.usize(self.phase);
+        w.u32(self.acc);
+        w.u32(self.freq);
+        self.env.save_state(w);
+        w.u32(self.length);
+        w.bool(self.use_length);
+        w.u8(self.sweep_shift);
+        w.bool(self.sweep_decrease);
+        w.u8(self.sweep_period);
+        w.u32(self.sweep_timer);
+    }
+
+    fn load_state(&mut self, r: &mut crate::state::Reader) -> Result<(), String> {
+        self.on = r.bool()?;
+        // Both index waveform tables, so they are masked rather than
+        // trusted: a corrupt state must not index out of bounds.
+        self.duty = r.usize()?;
+        self.phase = r.usize()?;
+        self.acc = r.u32()?;
+        self.freq = r.u32()?;
+        self.env.load_state(r)?;
+        self.length = r.u32()?;
+        self.use_length = r.bool()?;
+        self.sweep_shift = r.u8()?;
+        self.sweep_decrease = r.bool()?;
+        self.sweep_period = r.u8()?;
+        self.sweep_timer = r.u32()?;
+        if self.duty > 3 || self.phase > 7 || self.freq > 2047 || self.sweep_shift > 7 || self.sweep_period > 7 || self.acc > 32768 || self.sweep_timer > 1000 { return Err("invalid square state".into()); }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "experimental-snapshots")]
+impl Apu {
+    pub fn save_state(&self, w: &mut crate::state::Writer) {
+        for ch in &self.sq {
+            ch.save_state(w);
+        }
+        w.bool(self.wave_on);
+        w.usize(self.wave_pos);
+        w.u32(self.wave_acc);
+        w.u32(self.wave_freq);
+        w.u8(self.wave_shift);
+        w.bool(self.wave_dim64);
+        w.bool(self.noise_on);
+        w.u16(self.noise_lfsr);
+        w.u32(self.noise_acc);
+        self.noise_env.save_state(w);
+        w.u32(self.noise_div);
+        w.bool(self.noise_width7);
+        w.u32(self.frame_acc);
+    }
+
+    pub fn load_state(&mut self, r: &mut crate::state::Reader) -> Result<(), String> {
+        for i in 0..2 {
+            self.sq[i].load_state(r)?;
+        }
+        self.wave_on = r.bool()?;
+        self.wave_pos = r.usize()?;
+        self.wave_acc = r.u32()?;
+        self.wave_freq = r.u32()?;
+        self.wave_shift = r.u8()?;
+        self.wave_dim64 = r.bool()?;
+        self.noise_on = r.bool()?;
+        self.noise_lfsr = r.u16()?;
+        self.noise_acc = r.u32()?;
+        self.noise_env.load_state(r)?;
+        self.noise_div = r.u32()?;
+        self.noise_width7 = r.bool()?;
+        self.frame_acc = r.u32()?;
+        if self.wave_pos > 63 || self.wave_shift > 4 || self.wave_freq > 2047 || self.wave_acc > 32768 || self.noise_acc > (1<<25) || self.noise_div > (1<<25) || self.frame_acc >= 262144 { return Err("invalid APU state".into()); }
+        Ok(())
+    }
+}

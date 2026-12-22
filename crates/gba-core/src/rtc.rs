@@ -582,3 +582,92 @@ mod tests {
         assert_eq!(rtc.now().hour, 8);
     }
 }
+
+#[cfg(feature = "experimental-snapshots")]
+
+// ---- Snapshot support (see `crate::state`) ----
+
+#[cfg(feature = "experimental-snapshots")]
+impl Phase {
+    fn code(self) -> u8 {
+        match self {
+            Phase::Idle => 0,
+            Phase::Command => 1,
+            Phase::Read => 2,
+            Phase::Write => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Phase, String> {
+        Ok(match code {
+            0 => Phase::Idle,
+            1 => Phase::Command,
+            2 => Phase::Read,
+            3 => Phase::Write,
+            other => return Err(format!("state names RTC phase {other}, which does not exist")),
+        })
+    }
+}
+
+#[cfg(feature = "experimental-snapshots")]
+impl Rtc {
+    /// `fixed` and `trace` are deliberately not in the snapshot: they come
+    /// from the environment this process was started in, not from the game.
+    /// The clock `offset` is the game's, so that one is.
+    pub fn save_state(&self, w: &mut crate::state::Writer) {
+        w.u8(self.data);
+        w.u8(self.direction);
+        w.bool(self.read_enable);
+        w.bool(self.sck);
+        w.bool(self.cs);
+        w.bool(self.sio_out);
+        w.u8(self.phase.code());
+        w.u8(self.cmd_acc);
+        w.u8(self.nbits);
+        w.usize(self.byte_idx);
+        w.usize(self.buflen);
+        for b in self.buffer {
+            w.u8(b);
+        }
+        w.u8(self.reg);
+                w.u8(self.control);
+        w.i64(self.offset);
+        w.bool(self.fixed.is_some());
+        w.i64(self.fixed.unwrap_or(0));
+    }
+
+    pub fn load_state(&mut self, r: &mut crate::state::Reader) -> Result<(), String> {
+        self.data = r.u8()?;
+        self.direction = r.u8()?;
+        self.read_enable = r.bool()?;
+        self.sck = r.bool()?;
+        self.cs = r.bool()?;
+        self.sio_out = r.bool()?;
+        self.phase = Phase::from_code(r.u8()?)?;
+        self.cmd_acc = r.u8()?;
+        self.nbits = r.u8()?;
+        let byte_idx = r.usize()?;
+        let buflen = r.usize()?;
+        // Both index `buffer`, so a corrupt state must not get past here.
+        if byte_idx > buflen || buflen > self.buffer.len() || self.nbits > 7 {
+            return Err(format!(
+                "state's RTC transfer is byte {byte_idx} of {buflen}, past the {}-byte register file",
+                self.buffer.len()
+            ));
+        }
+        self.byte_idx = byte_idx;
+        self.buflen = buflen;
+        for i in 0..7 {
+            self.buffer[i] = r.u8()?;
+        }
+        self.reg = r.u8()?;
+        if self.reg > 7 { return Err("invalid RTC register".into()); }
+                self.control = r.u8()?;
+        self.offset = r.i64()?;
+        if self.offset.unsigned_abs() > 10_000_000_000 { return Err("invalid RTC offset".into()); }
+        let fixed = r.bool()?;
+        let epoch = r.i64()?;
+        if fixed.then_some(epoch) != self.fixed { return Err("RTC configuration differs".into()); }
+        Ok(())
+    }
+}

@@ -4,7 +4,7 @@
     <application android:label="GBA-Recomp Preview" android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:exported="true"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden"
             >
             <intent-filter>

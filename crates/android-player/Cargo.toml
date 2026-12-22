@@ -8,7 +8,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gba-core = { path = "../gba-core" }
+gba-core = { path = "../gba-core", features = ["experimental-snapshots"] }
 recomp-core = { path = "../recomp-core" }
 libloading = "0.8"
 

@@ -27,6 +27,8 @@ pub mod ppu;
 pub mod rdrv;
 pub mod rtc;
 pub mod shadow;
+#[cfg(feature = "experimental-snapshots")]
+pub mod state;
 
 pub use bus::Bus;
 pub use cpu::{Cpu, Mode};

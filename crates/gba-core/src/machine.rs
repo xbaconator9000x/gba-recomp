@@ -428,3 +428,61 @@ mod tests {
         assert!(m.bus.clock - before >= crate::mem::CYCLES_PER_SCANLINE * 100);
     }
 }
+
+// Adapted from fanha99's upstream PR #6 snapshot implementation.
+#[cfg(feature = "experimental-snapshots")]
+impl Machine {
+    fn snapshot_supported(&self) -> Result<(),String> {
+        if self.bus.xgba_probe.is_some() || self.bus.arcade_enabled || self.bus.arcade_request
+            || self.bus.real_bios || self.bus.tap_channels || self.bus.mp2k.is_some()
+            || self.bus.gax.is_some() || self.bus.rdrv.is_some() {
+            return Err("snapshot unsupported with external session, BIOS or enhanced audio".into());
+        }
+        Ok(())
+    }
+
+    /// Internal experimental snapshots only. The frontend owns persistence
+    /// and must never write restored backup bytes over the existing .sav.
+    pub fn save_state(&self) -> Result<Vec<u8>, String> {
+        use sha2::{Digest, Sha256};
+        self.snapshot_supported()?;
+        let mut w = crate::state::Writer::new();
+        self.cpu.save_state(&mut w);
+        self.bus.save_state(&mut w)?;
+        let payload = w.into_bytes();
+        let mut bytes = Vec::with_capacity(crate::state::HEADER + payload.len());
+        bytes.extend_from_slice(&crate::state::MAGIC);
+        bytes.extend_from_slice(&crate::state::VERSION.to_le_bytes());
+        bytes.extend_from_slice(&Sha256::digest(&self.bus.rom));
+        bytes.extend_from_slice(&Sha256::digest(&payload));
+        bytes.extend_from_slice(&payload);
+        if bytes.len() > crate::state::MAX_STATE { return Err("snapshot exceeds size limit".into()); }
+        Ok(bytes)
+    }
+
+    /// Decode into a separate machine, then install atomically. On error the
+    /// running machine (including its transient audio buffers) is unchanged.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        self.snapshot_supported()?;
+        if bytes.len() < crate::state::HEADER || bytes.len() > crate::state::MAX_STATE {
+            return Err("invalid snapshot size".into());
+        }
+        if bytes[..4] != crate::state::MAGIC || bytes[4..8] != crate::state::VERSION.to_le_bytes() {
+            return Err("unsupported snapshot format".into());
+        }
+        if bytes[8..40] != Sha256::digest(&self.bus.rom)[..] {
+            return Err("snapshot belongs to a different ROM".into());
+        }
+        let payload = &bytes[crate::state::HEADER..];
+        if bytes[40..72] != Sha256::digest(payload)[..] { return Err("snapshot checksum mismatch".into()); }
+        let mut candidate = Machine::new(self.bus.rom.clone());
+        let mut r = crate::state::Reader::new(payload);
+        candidate.cpu.load_state(&mut r)?;
+        candidate.bus.load_state(&mut r)?;
+        if r.remaining() != 0 { return Err("snapshot has trailing data".into()); }
+        candidate.snapshot_supported()?;
+        *self = candidate;
+        Ok(())
+    }
+}

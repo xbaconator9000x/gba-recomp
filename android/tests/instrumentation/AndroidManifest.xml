@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.gbarecomp.mobile.test">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+  <application android:label="GBA-Recomp native test"/>
+  <instrumentation android:name=".NativeSmoke" android:targetPackage="io.github.gbarecomp.mobile"/>
+</manifest>
