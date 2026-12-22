@@ -41,7 +41,7 @@ mapfile -t SOURCES < <(find "$SOURCE/java" -type f -name "*.java")
 "$JAVA_HOME/bin/javac" --release 8 -classpath "$ANDROID_PLATFORM_JAR" -d "$OUT/classes" "${SOURCES[@]}"
 mapfile -t CLASSES < <(find "$OUT/classes" -name '*.class' -type f)
 "$ANDROID_BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_PLATFORM_JAR" --output "$OUT/dex" "${CLASSES[@]}"
-"$ANDROID_BUILD_TOOLS/aapt2" link -I "$ANDROID_PLATFORM_JAR" --manifest "$SOURCE/AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 6 --version-name 0.4.6-android-preview -o "$OUT/base.apk"
+"$ANDROID_BUILD_TOOLS/aapt2" link -I "$ANDROID_PLATFORM_JAR" --manifest "$SOURCE/AndroidManifest.xml" --min-sdk-version 26 --target-sdk-version 34 --version-code 7 --version-name 0.4.7-android-preview -o "$OUT/base.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 mkdir -p "$OUT/apk/assets/licenses"
 cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md "$OUT/apk/assets/licenses/"

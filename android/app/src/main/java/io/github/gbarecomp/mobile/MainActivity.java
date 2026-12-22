@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     private static native int nativeRewindAvailable();
     private static native int nativeRewind(int samples);
     private static native int nativeRewindFrame(int samples,int[] pixels);
-    private static final int OPEN_ROM = 11, IMPORT_SAVE=12, EXPORT_SAVE=13, EXPORT_SCREEN=14, MAX_ROM = 32*1024*1024;
+    private static final int OPEN_ROM = 11, IMPORT_SAVE=12, EXPORT_SAVE=13, EXPORT_SCREEN=14, IMPORT_STICKER=15, MAX_ROM = 32*1024*1024;
     private final ExecutorService player = Executors.newSingleThreadExecutor();
     private final AtomicInteger touch = new AtomicInteger(), pad = new AtomicInteger(), analog = new AtomicInteger();
     private final Set<Integer> heldKeys=new HashSet<>();
@@ -116,6 +116,7 @@ public final class MainActivity extends Activity {
         if(id==TransportControls.REWIND_HOLD_END){endInlineRewind();return;}
         if(busy||menuOpen||rewinding)return;
         switch(id){
+            case StickerLayout.IMPORT:pickSticker();break;
             case ControlLayout.MENU:showMenu();break;
             case ControlLayout.SAVE:showSlots(true);break;
             case ControlLayout.LOAD:showSlots(false);break;
@@ -428,6 +429,28 @@ public final class MainActivity extends Activity {
         player.execute(()->{String message;try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IllegalStateException("Cannot open output");out.write(data);message="Screenshot exported";}catch(Exception e){message="Screenshot failed: "+e.getMessage();}
             final String result=message;runOnUiThread(()->{busy=false;report(result);startLoop();});});
     }
+    private void pickSticker(){
+        if(!controls.canAddSticker()){report("This skin already has eight stickers");return;}
+        stopLoop();busy=true;
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.setType("image/png");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(intent,IMPORT_STICKER);}
+        catch(Exception e){busy=false;report("PNG picker unavailable: "+e.getMessage());startLoop();}
+    }
+    private void importSticker(Uri uri){
+        player.execute(()->{
+            StickerStore.Imported imported=null;String error=null;
+            try(InputStream input=getContentResolver().openInputStream(uri)){imported=controls.stickerStore().store(input);}
+            catch(Exception|OutOfMemoryError e){error=e.getMessage();}
+            final StickerStore.Imported result=imported;final String failure=error;
+            runOnUiThread(()->{
+                if(destroyed){if(result!=null){controls.stickerStore().delete(result.id);result.bitmap.recycle();}return;}
+                busy=false;
+                if(result!=null)controls.addImportedSticker(result);else report("Cannot import sticker: "+failure);
+                startLoop();
+            });
+        });
+    }
     private void pickRom() {
         stopLoop();busy=true;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -438,9 +461,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(request!=OPEN_ROM && request!=IMPORT_SAVE && request!=EXPORT_SAVE && request!=EXPORT_SCREEN)return;
+        if(request!=OPEN_ROM && request!=IMPORT_SAVE && request!=EXPORT_SAVE && request!=EXPORT_SCREEN && request!=IMPORT_STICKER)return;
         if(result!=RESULT_OK || data==null || data.getData()==null){pendingScreen=null;busy=false; startLoop(); return; }
         if(request==EXPORT_SCREEN){writeScreen(data.getData());return;}
+        if(request==IMPORT_STICKER){importSticker(data.getData());return;}
         if(request==IMPORT_SAVE||request==EXPORT_SAVE){transferSave(request,data.getData());return;}
         Uri uri=data.getData();
         try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}

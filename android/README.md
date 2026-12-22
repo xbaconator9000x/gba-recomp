@@ -166,3 +166,28 @@ The 0.4.6 corrective preview renders the D-pad cross exclusively with
 axis-aligned rectangles and lines, avoiding complex GPU path tessellation,
 and improves strip labels and RGB sliders. The native runtime changes are
 identical to the tested 0.4.5 candidate. No commercial ROM or user save was used.
+
+
+## 0.4.7 preview: personal stickers
+
+Choose **MENU → Skins and control layout → Personal stickers → Add transparent PNG**.
+Android opens its document picker. The selected PNG is copied to app-private
+storage and normalized to at most 512 pixels while retaining alpha. No network
+request, source edit or original-file change occurs. PNG inputs are limited to
+4 MiB, 4096 pixels per edge and 8 megapixels; at most eight stickers per
+orientation and skin and 64 local PNG copies overall.
+
+The sticker editor lets you drag or pinch the selected item, use −/+ to resize,
+ROTATE by 90 degrees, HIDE/SHOW, NEXT to select an overlapping or hidden item,
+and DELETE (confirmed) to remove only that local copy. DONE saves. New stickers
+prefer unused shell space outside the game image and controls; if no suitable
+space exists they start hidden, ready to place manually. Stickers are drawn
+under the control layer and never participate in play-mode input hit tests.
+Portrait and landscape store separate sticker collections for each skin.
+The existing control editor, save states, rewind, and cartridge files are unchanged.
+
+Host tests verify placement, bounds, rotation, visibility, persistence and
+invalid path/PNG rejection. Android instrumentation includes generated
+transparent PNG import through the same private store used by the document
+picker, a deliberate sticker-over-control tap, and a two-process cold-reopen
+test. The document picker itself is not automated.

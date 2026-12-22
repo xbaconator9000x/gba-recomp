@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -41,6 +42,11 @@ public final class PlayerControls extends FrameLayout {
     private final Overlay overlay;
     private final RectF screenRect=new RectF();
     private final ClassicShell classicShell=new ClassicShell();
+    private final StickerStore stickerStore;
+    private final StickerLayout stickers=new StickerLayout();
+    private final java.util.HashMap<String,Bitmap> stickerImages=new java.util.HashMap<>();
+    private boolean stickerEditing;
+    private int selectedSticker=-1;
     private ControlLayout layout;
     private DisplayLayout display;
     private boolean snap=true;
@@ -57,6 +63,7 @@ public final class PlayerControls extends FrameLayout {
         super(context);
         if(gameScreen==null||touchMaskSink==null)throw new IllegalArgumentException("Screen and mask sink required");
         prefs=context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        stickerStore=new StickerStore(context);
         sink=touchMaskSink;quickAction=quickActionSink;
         screen=gameScreen;
         layout=new ControlLayout(true);
@@ -93,11 +100,31 @@ public final class PlayerControls extends FrameLayout {
         shellSet=prefs.getBoolean(p+"shell_set",false);customShell=prefs.getInt(p+"shell",SKINS[skin][0])|0xff000000;
         accentSet=prefs.getBoolean(p+"accent_set",false);customAccent=prefs.getInt(p+"accent",SKINS[skin][5])|0xff000000;
         selected=ControlLayout.DPAD;
+        loadStickers();
         setBackgroundColor(shellColour());
         overlay.invalidate();
     }
 
+    private String stickerKey(){return prefix()+"skin_"+skin+"_stickers";}
+    private void persistStickers(){prefs.edit().putString(stickerKey(),stickers.encode()).apply();}
+    private void loadStickers(){
+        stickers.items.clear();
+        stickers.decode(prefs.getString(stickerKey(),null));
+        stickerImages.clear();selectedSticker=-1;stickerEditing=false;
+        for(StickerLayout.Item item:stickers.items){Bitmap b=stickerStore.load(item.id);if(b!=null)stickerImages.put(item.id,b);}
+    }
+    public StickerStore stickerStore(){return stickerStore;}
+    public boolean canAddSticker(){return stickers.items.size()<StickerLayout.MAX;}
+    /** Called on the UI thread after bounded, local document decoding. */
+    public void addImportedSticker(StickerStore.Imported imported){
+        StickerLayout.Item item=stickers.add(imported.id,imported.aspect,getWidth(),getHeight(),display,layout);
+        if(item==null){stickerStore.delete(imported.id);imported.bitmap.recycle();Toast.makeText(getContext(),"No more room in this skin’s sticker collection",Toast.LENGTH_LONG).show();return;}
+        stickerImages.put(item.id,imported.bitmap);persistStickers();
+        startStickerEditing(stickers.items.size()-1);
+        if(!item.visible)Toast.makeText(getContext(),"No free shell space. Move the sticker and tap SHOW.",Toast.LENGTH_LONG).show();
+    }
     private void persist() {
+        persistStickers();
         String p=prefix();
         prefs.edit().putString(p+"geometry_v2",layout.encode()).putString(p+"viewport",display.encode()).putBoolean(p+"snap",snap).putInt(p+"skin",skin)
             .putFloat(p+"opacity",opacity).putBoolean(p+"tint_set",tintSet)
@@ -127,17 +154,18 @@ public final class PlayerControls extends FrameLayout {
         }
     }
 
-    public boolean isEditing(){return editing;}
+    public boolean isEditing(){return editing||stickerEditing;}
 
     private void startEditing(){
-        clearInput();
+        if(stickerEditing)finishEditing();clearInput();
         editing=true;
         overlay.dragPointer=-1;
         overlay.invalidate();
         Toast.makeText(getContext(),"Drag a control or screen; pinch or use − / + to resize. Done saves this orientation.",Toast.LENGTH_LONG).show();
     }
     public void finishEditing() {
-        if(!editing)return;
+        if(!editing&&!stickerEditing)return;
+        if(stickerEditing){stickerEditing=false;overlay.stickerDrag=-1;overlay.stickerPinch=false;persistStickers();clearInput();overlay.invalidate();return;}
         overlay.dragPointer=-1;
         editing=false;
         persist();
@@ -150,7 +178,7 @@ public final class PlayerControls extends FrameLayout {
         if(w<1||h<1){setMeasuredDimension(Math.max(0,w),Math.max(0,h));return;}
         boolean land=w>=h;
         if(initial||land!=landscape) {
-            if(!initial){persist();clearInput();editing=false;overlay.dragPointer=-1;}
+            if(!initial){persist();clearInput();editing=false;stickerEditing=false;overlay.dragPointer=-1;overlay.stickerDrag=-1;}
             loadProfile(land);
             initial=false;
         }
@@ -180,7 +208,7 @@ public final class PlayerControls extends FrameLayout {
     /** Open a non-destructive settings menu. Position/size are separately saved per orientation. */
     public void showSettings(){
         clearInput();
-        if(editing){finishEditing();return;}
+        if(isEditing()){finishEditing();return;}
         final String[] options={
             "Edit layout ("+(landscape?"landscape":"portrait")+")",
             "Skin: "+SKIN_NAMES[skin],
@@ -192,7 +220,8 @@ public final class PlayerControls extends FrameLayout {
             "Apply classic handheld layout and skin",
             "Restore layout before classic preset",
             "Shell colour"+(shellSet?" • custom":" • skin default"),
-            "Accent colour"+(accentSet?" • custom":" • skin default")
+            "Accent colour"+(accentSet?" • custom":" • skin default"),
+            "Personal stickers ("+stickers.items.size()+"/"+StickerLayout.MAX+")"
         };
         new AlertDialog.Builder(getContext()).setTitle("Touch controls")
             .setItems(options,(dialog,which)->{
@@ -203,6 +232,7 @@ public final class PlayerControls extends FrameLayout {
                     case 3:colourDialog(1);break;
                     case 9:colourDialog(0);break;
                     case 10:colourDialog(2);break;
+                    case 11:stickerMenu();break;
                     case 4:
                         new AlertDialog.Builder(getContext()).setTitle("Reset this layout?")
                             .setMessage("Only this orientation’s game screen and control layout will reset.")
@@ -239,7 +269,7 @@ public final class PlayerControls extends FrameLayout {
 
     private boolean classic(){return skin>=CLASSIC_DEFAULT;}
     private void applySkin(int index){
-        skin=index;opacity=index==3?.52f:.96f;tintSet=false;shellSet=false;accentSet=false;
+        persistStickers();skin=index;loadStickers();opacity=index==3?.52f:.96f;tintSet=false;shellSet=false;accentSet=false;
         setBackgroundColor(shellColour());
         persist();invalidate();overlay.invalidate();
     }
@@ -276,6 +306,36 @@ public final class PlayerControls extends FrameLayout {
             .setPositiveButton("Save",(d,n)->persist()).create();
         dialog.setOnCancelListener(d->{opacity=before;overlay.invalidate();});
         dialog.show();
+    }
+
+    private void stickerMenu(){
+        String[] entries=new String[2+stickers.items.size()];
+        entries[0]="Add transparent PNG";entries[1]="Edit stickers";
+        for(int i=0;i<stickers.items.size();i++)entries[i+2]="Sticker "+(i+1)+(stickers.items.get(i).visible?"":" (hidden)");
+        new AlertDialog.Builder(getContext()).setTitle("Personal stickers")
+            .setItems(entries,(d,n)->{
+                if(n==0){
+                    if(!canAddSticker()){Toast.makeText(getContext(),"This skin has eight stickers; delete one first.",Toast.LENGTH_LONG).show();return;}
+                    if(quickAction!=null)quickAction.accept(StickerLayout.IMPORT);
+                }else if(stickers.items.isEmpty())Toast.makeText(getContext(),"Add a PNG first.",Toast.LENGTH_SHORT).show();
+                else startStickerEditing(n==1?0:n-2);
+            }).setNegativeButton("Close",null).show();
+    }
+    private void startStickerEditing(int index){
+        clearInput();editing=false;stickerEditing=true;selectedSticker=Math.max(0,Math.min(stickers.items.size()-1,index));
+        overlay.stickerDrag=-1;overlay.stickerPinch=false;overlay.invalidate();
+        Toast.makeText(getContext(),"Drag or pinch to edit stickers; NEXT selects another.",Toast.LENGTH_LONG).show();
+    }
+    private StickerLayout.Item selectedItem(){return selectedSticker>=0&&selectedSticker<stickers.items.size()?stickers.items.get(selectedSticker):null;}
+    private void deleteSticker(){
+        StickerLayout.Item item=selectedItem();if(item==null)return;
+        new AlertDialog.Builder(getContext()).setTitle("Delete this sticker?")
+            .setMessage("Removes only this local sticker copy. Your original PNG is unchanged.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,n)->{
+                int index=stickers.items.indexOf(item);if(index<0)return;
+                stickers.items.remove(index);stickerImages.remove(item.id);persistStickers();stickerStore.delete(item.id);
+                selectedSticker=Math.min(index,stickers.items.size()-1);overlay.invalidate();if(stickers.items.isEmpty())finishEditing();
+            }).show();
     }
 
     private int shellColour(){return shellSet?customShell:SKINS[skin][0];}
@@ -351,7 +411,9 @@ public final class PlayerControls extends FrameLayout {
         int rewindPointer=-1;
         boolean holdStarted;
         final Runnable holdRewind=()->{if(rewindPointer>=0&&!editing){holdStarted=true;if(quickAction!=null)quickAction.accept(TransportControls.REWIND_HOLD_START);}};
-        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG), stickerPaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        final RectF[] stickerTools={new RectF(),new RectF(),new RectF(),new RectF(),new RectF(),new RectF(),new RectF()};
+        int stickerDrag=-1;boolean stickerPinch;float stickerOffsetX,stickerOffsetY,stickerPinchStart,stickerPinchSize;
         final RectF box=new RectF(), minus=new RectF(), plus=new RectF(), done=new RectF(), selectScreen=new RectF(), hide=new RectF(), snapButton=new RectF();
         final Path cross=new Path();
         int dragPointer=-1;
@@ -369,6 +431,7 @@ public final class PlayerControls extends FrameLayout {
             super.onDraw(c);
             float w=getWidth(),h=getHeight();
             if(w<1||h<1)return;
+            drawStickers(c,w,h);
             if(editing){
                 // Indicate the fixed game-screen area while editing. Buttons may be
                 // deliberately dragged above it to create an overlay layout.
@@ -380,6 +443,65 @@ public final class PlayerControls extends FrameLayout {
             }
             for(int i=0;i<ControlLayout.COUNT;i++)if(editing||layout.visible[i])drawControl(c,i,w,h);
             if(editing)drawEditor(c,w,h);
+            if(stickerEditing)drawStickerEditor(c,w,h);
+        }
+
+        private void drawStickers(Canvas c,float w,float h){
+            RectF dst=new RectF();
+            for(int i=0;i<stickers.items.size();i++){
+                StickerLayout.Item item=stickers.items.get(i);Bitmap bitmap=stickerImages.get(item.id);
+                if(bitmap==null||(!item.visible&&!stickerEditing))continue;
+                float x=item.cx(w,h),y=item.cy(w,h),halfW=item.width(w,h)/2,halfH=item.height(w,h)/2;
+                c.save();c.translate(x,y);c.rotate(item.rotation);dst.set(-halfW,-halfH,halfW,halfH);
+                stickerPaint.setAlpha(item.visible?255:90);c.drawBitmap(bitmap,null,dst,stickerPaint);c.restore();
+            }
+        }
+        private void drawStickerEditor(Canvas c,float w,float h){
+            StickerLayout.Item item=selectedItem();
+            if(item!=null){
+                p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor(0xff5be8ff);
+                c.drawRect(item.cx(w,h)-item.halfW(w,h),item.cy(w,h)-item.halfH(w,h),item.cx(w,h)+item.halfW(w,h),item.cy(w,h)+item.halfH(w,h),p);p.setStyle(Paint.Style.FILL);
+            }
+            float gap=dp(3),chip=Math.min(dp(66),(w-gap*6)/7),base=(w-chip*7-gap*6)/2,top=dp(4),height=dp(40);
+            String[] labels={"NEXT","−","+","ROTATE",item!=null&&!item.visible?"SHOW":"HIDE","DELETE","DONE"};
+            for(int i=0;i<stickerTools.length;i++){
+                stickerTools[i].set(base+i*(chip+gap),top,base+i*(chip+gap)+chip,top+height);
+                toolbarChip(c,stickerTools[i],labels[i]);
+            }
+        }
+        private void resizeSticker(float size){
+            StickerLayout.Item item=selectedItem();if(item!=null){item.resize(size,getWidth(),getHeight());invalidate();}
+        }
+        private boolean stickerTouch(MotionEvent e){
+            int action=e.getActionMasked(),index=e.getActionIndex();StickerLayout.Item item=selectedItem();
+            if(action==MotionEvent.ACTION_DOWN){
+                stickerPinch=false;float x=e.getX(),y=e.getY();
+                for(int n=0;n<stickerTools.length;n++)if(stickerTools[n].contains(x,y)){
+                    if(n==0&&!stickers.items.isEmpty())selectedSticker=(selectedSticker+1)%stickers.items.size();
+                    else if(n==1&&item!=null)resizeSticker(item.size-.02f);
+                    else if(n==2&&item!=null)resizeSticker(item.size+.02f);
+                    else if(n==3&&item!=null)item.turn(getWidth(),getHeight());
+                    else if(n==4&&item!=null)item.visible=!item.visible;
+                    else if(n==5)deleteSticker();
+                    else if(n==6)finishEditing();
+                    persistStickers();invalidate();return true;
+                }
+                int found=stickers.find(x,y,getWidth(),getHeight(),true);
+                if(found<0)return true;
+                selectedSticker=found;item=selectedItem();stickerDrag=e.getPointerId(index);
+                stickerOffsetX=item.cx(getWidth(),getHeight())-x;stickerOffsetY=item.cy(getWidth(),getHeight())-y;invalidate();
+            }else if(action==MotionEvent.ACTION_POINTER_DOWN&&e.getPointerCount()==2&&stickerDrag>=0&&item!=null){
+                stickerPinchStart=distance(e);stickerPinchSize=item.size;stickerPinch=stickerPinchStart>1;
+            }else if(action==MotionEvent.ACTION_MOVE&&item!=null){
+                if(stickerPinch&&e.getPointerCount()>=2)resizeSticker(stickerPinchSize*distance(e)/stickerPinchStart);
+                else if(stickerDrag>=0){
+                    int pi=e.findPointerIndex(stickerDrag);
+                    if(pi>=0){item.move(e.getX(pi)+stickerOffsetX,e.getY(pi)+stickerOffsetY,getWidth(),getHeight());invalidate();}
+                }
+            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_UP){
+                stickerDrag=-1;stickerPinch=false;persistStickers();
+            }
+            return true;
         }
 
         private void drawControl(Canvas c,int i,float w,float h){
@@ -514,7 +636,7 @@ public final class PlayerControls extends FrameLayout {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event){
-            return editing?editTouch(event):playTouch(event);
+            return stickerEditing?stickerTouch(event):editing?editTouch(event):playTouch(event);
         }
 
         private boolean playTouch(MotionEvent e){
