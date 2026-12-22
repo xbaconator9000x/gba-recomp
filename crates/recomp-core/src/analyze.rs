@@ -128,6 +128,13 @@ fn ends_block(instr: &Instr) -> bool {
 }
 
 pub fn analyze(view: &View, seeds: &[u32]) -> Analysis {
+    analyze_bounded(view, seeds, usize::MAX, usize::MAX)
+}
+
+/// Limit speculative native-code discovery for memory-constrained devices.
+/// Missing blocks are valid interpreter fallback; no guest data is changed.
+pub fn analyze_bounded(view: &View, seeds: &[u32], max_blocks: usize, max_instrs: usize) -> Analysis {
+    let mut discovered_instrs = 0usize;
     let mut queue: VecDeque<u32> = VecDeque::new();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut blocks: BTreeMap<u32, Block> = BTreeMap::new();
@@ -158,6 +165,7 @@ pub fn analyze(view: &View, seeds: &[u32]) -> Analysis {
     queue.extend(seeds.iter().copied());
 
     while let Some(key) = queue.pop_front() {
+        if blocks.len() >= max_blocks || discovered_instrs >= max_instrs { break; }
         if !seen.insert(key) {
             continue;
         }
@@ -173,7 +181,7 @@ pub fn analyze(view: &View, seeds: &[u32]) -> Analysis {
         let mut addr = start;
         let mut prev: Option<Instr> = None;
         loop {
-            if !view.valid(addr) || !view.valid(addr + 3) || instrs.len() >= max_len {
+            if !view.valid(addr) || !view.valid(addr + 3) || instrs.len() >= max_len || discovered_instrs >= max_instrs {
                 break;
             }
             let instr = if thumb {
@@ -228,6 +236,7 @@ pub fn analyze(view: &View, seeds: &[u32]) -> Analysis {
             addr += instr.size();
             prev = Some(instr.clone());
             instrs.push(instr);
+            discovered_instrs += 1;
 
             if end {
                 break;

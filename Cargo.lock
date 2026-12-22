@@ -1445,6 +1445,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gba-android-player"
+version = "0.2.0"
+dependencies = [
+ "gba-core",
+ "jni 0.21.1",
+ "libloading",
+ "recomp-core",
+]
+
+[[package]]
 name = "gba-core"
 version = "0.2.0"
 dependencies = [
