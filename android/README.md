@@ -72,3 +72,32 @@ without overwriting cartridge save. See [instrumentation](tests/instrumentation/
 Physical-device performance, touch and document-picker interaction remain
 untested for this build. The screenshot-based remaining
 compatibility and UX tasks are in [PLAYER-ROADMAP.md](PLAYER-ROADMAP.md).
+
+
+## 0.4.3 preview: fullscreen play and layout editor
+
+The launcher bar disappears after ROM selection. The game now fills the largest
+complete 3:2 rectangle in the available display (1418 × 945 at a 2048 × 945
+landscape viewport, subject to rounding). On wider phones, touch controls sit
+in the side rails; on narrower displays they may overlay the game rather than
+shrink it. Portrait uses an upper game area. No native GBA pixel is clipped.
+
+* Tap **MENU** (or Android Back during gameplay) for cartridge, save and runtime
+  options. Save, Load, Speed and Rewind shortcuts are movable separately.
+* Choose **Skins and control layout → Edit layout**. Drag any control. Tap
+  **SCREEN** to select the game viewport; drag its exposed image and resize
+  using pinch or −/+ (25–100% of the maximum native-aspect rectangle).
+* **SNAP ON/OFF** toggles a 5% grid in the editor. Choose a button, then
+  **HIDE/SHOW**, or use the **Show / hide individual controls** checklist.
+  MENU remains accessible as the recovery control. **DONE** saves the profile.
+* Four original skin palettes, opacity, tint and reset remain available.
+  Portrait and landscape store independent profiles. Existing 0.4.2 seven-button
+  layouts intentionally start from the new larger defaults, while their skin
+  settings and all cartridge saves/state slots remain separate and unchanged.
+* Runtime diagnostics are under Menu → Runtime details, not a permanent
+  status bar. Speed, rewind and save states retain their existing limitations.
+
+This is a source and signature-verified engineering preview. Pure Java tests
+cover the exact reported phone viewport, seven other screen sizes and input,
+visibility, drag/resize and profile persistence. Physical-device validation of
+these new UI interactions is still pending.

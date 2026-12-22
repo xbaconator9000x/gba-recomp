@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private volatile boolean running, loaded, active, destroyed;
     private volatile int compiledBlocks;
     private TextView status;
+    private LinearLayout launcher;
     private Button open;
     private Screen screen;
     private PlayerControls controls;
@@ -91,7 +92,7 @@ public final class MainActivity extends Activity {
         LinearLayout root = column();
         root.setBackgroundColor(0xff172031);
         setContentView(root);
-        LinearLayout top = row(); top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout top = row(); launcher=top; top.setGravity(Gravity.CENTER_VERTICAL);
         open = new Button(this); open.setText("Open ROM");
         open.setOnClickListener(v -> pickRom()); top.addView(open);
         Button menu=new Button(this);menu.setText("Menu");menu.setOnClickListener(v->showMenu());top.addView(menu);
@@ -100,18 +101,27 @@ public final class MainActivity extends Activity {
         top.addView(status,new LinearLayout.LayoutParams(0,dp(42),1));
         root.addView(top);
         screen=new Screen();
-        controls=new PlayerControls(this,screen,touch::set);
+        controls=new PlayerControls(this,screen,touch::set,this::quickAction);
         root.addView(controls,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout quick=row();
-        quickButton(quick,"Save state",()->showSlots(true));
-        quickButton(quick,"Load state",()->showSlots(false));
-        quickButton(quick,"Speed",()->{stopLoop();showSpeed();});
-        quickButton(quick,"Rewind",()->showRewind());
-        root.addView(quick,new LinearLayout.LayoutParams(-1,dp(42)));
     }
-    private void quickButton(LinearLayout row,String title,Runnable click){
-        Button b=new Button(this);b.setText(title);b.setTextSize(12);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinimumWidth(0);
-        b.setOnClickListener(v->{if(!busy&&!menuOpen)click.run();});row.addView(b,new LinearLayout.LayoutParams(0,-1,1));
+    private void quickAction(int id){
+        if(busy||menuOpen)return;
+        switch(id){
+            case ControlLayout.MENU:showMenu();break;
+            case ControlLayout.SAVE:showSlots(true);break;
+            case ControlLayout.LOAD:showSlots(false);break;
+            case ControlLayout.SPEED:stopLoop();showSpeed();break;
+            case ControlLayout.REWIND:showRewind();break;
+        }
+    }
+    private void report(String message){
+        status.setText(message);
+        if(launcher.getVisibility()!=View.VISIBLE)android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_SHORT).show();
+    }
+    @Override public void onBackPressed(){
+        if(controls!=null&&controls.isEditing()){controls.finishEditing();return;}
+        if(loaded&&!menuOpen&&!busy){showMenu();return;}
+        super.onBackPressed();
     }
     private int dp(int x) { return Math.round(x*getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -141,7 +151,7 @@ public final class MainActivity extends Activity {
         int code=event.getKeyCode();
         if(bindIndex>=0 && event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0 && code!=KeyEvent.KEYCODE_BACK) {
             for(int i=0;i<10;i++)if(i!=bindIndex&&remapped[i]==code) {
-                status.setText("Button already assigned to "+gbaNames[i]);return true;
+                report("Button already assigned to "+gbaNames[i]);return true;
             }
             remapped[bindIndex]=code;settings.edit().putInt("key"+bindIndex,code).apply();
             bindIndex=-1;if(mappingDialog!=null)mappingDialog.dismiss();
@@ -168,7 +178,7 @@ public final class MainActivity extends Activity {
     private void showMenu() {
         if(busy||menuOpen)return;
         stopLoop();menuOpen=true;
-        String[] entries={paused?"Resume":"Resume game","Open ROM","Save backup (export .sav)","Restore backup (import .sav)","Speed: "+speedLabel(),"Controller setup","Skins and control layout","Pause game","Recent ROMs","Reset cartridge","Capture game screenshot",muted?"Sound: Off":"Sound: On","Fullscreen: "+(immersive?"On":"Off"),"Save state","Load state","Rewind"};
+        String[] entries={paused?"Resume":"Resume game","Open ROM","Save backup (export .sav)","Restore backup (import .sav)","Speed: "+speedLabel(),"Controller setup","Skins and control layout","Pause game","Recent ROMs","Reset cartridge","Capture game screenshot",muted?"Sound: Off":"Sound: On","Fullscreen: "+(immersive?"On":"Off"),"Save state","Load state","Rewind","Runtime details"};
         AlertDialog d=new AlertDialog.Builder(this).setTitle("GBA-Recomp").setItems(entries,(dialog,which)->{
             menuOpen=false;
             switch(which) {
@@ -179,7 +189,7 @@ public final class MainActivity extends Activity {
                 case 4:showSpeed();break;
                 case 5:showControllerSettings();break;
                 case 6:controls.showSettings();startLoop();break;
-                case 7:paused=true;status.setText("Paused • "+gameName);break;
+                case 7:paused=true;report("Paused • "+gameName);break;
                 case 8:showRecent();break;
                 case 9:confirmReset();break;
                 case 10:pickScreenExport();break;
@@ -188,13 +198,14 @@ public final class MainActivity extends Activity {
                 case 13:showSlots(true);break;
                 case 14:showSlots(false);break;
                 case 15:showRewind();break;
+                case 16:new AlertDialog.Builder(this).setTitle("Runtime details").setMessage(gameName+"\n"+status.getText()).setPositiveButton("OK",(detail,w)->startLoop()).setOnCancelListener(detail->startLoop()).show();break;
             }
         }).setNegativeButton("Close",(dialog,which)->{menuOpen=false;startLoop();}).create();
         d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
     }
     private String speedLabel(){return speed==0?"Unlimited":speed+"×";}
     private void showSlots(boolean saving){
-        if(!loaded){status.setText("Open a ROM to use save states");return;}
+        if(!loaded){report("Open a ROM to use save states");return;}
         stopLoop();menuOpen=true;
         player.execute(()->{
             try {
@@ -210,7 +221,7 @@ public final class MainActivity extends Activity {
                         }else performSlot(saving,i);
                     }).setNegativeButton("Cancel",(dialog,i)->{menuOpen=false;startLoop();}).create();d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
                 });
-            }catch(Exception e){runOnUiThread(()->{menuOpen=false;status.setText("Save states unavailable: "+e.getMessage());startLoop();});}
+            }catch(Exception e){runOnUiThread(()->{menuOpen=false;report("Save states unavailable: "+e.getMessage());startLoop();});}
         });
     }
     private void performSlot(boolean saving,int slot){
@@ -219,10 +230,10 @@ public final class MainActivity extends Activity {
             if(saving)nativeSaveSlot(slot);else nativeLoadSlot(slot);
             message=(saving?"Saved state ":"Loaded state ")+(slot+1);
         }catch(Exception e){message="State operation failed: "+e.getMessage();}
-        final String result=message;runOnUiThread(()->{busy=false;status.setText(result);if(!saving)paused=false;startLoop();});});
+        final String result=message;runOnUiThread(()->{busy=false;report(result);if(!saving)paused=false;startLoop();});});
     }
     private void showRewind(){
-        if(!loaded){status.setText("Open a ROM to use rewind");return;}
+        if(!loaded){report("Open a ROM to use rewind");return;}
         stopLoop();menuOpen=true;
         player.execute(()->{
             try {
@@ -235,19 +246,19 @@ public final class MainActivity extends Activity {
                         int[] seconds={3,5,10,15};performRewind(seconds[i]*2);
                     }).setNegativeButton("Cancel",(dialog,i)->{menuOpen=false;startLoop();}).create();d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
                 });
-            }catch(Exception e){runOnUiThread(()->{menuOpen=false;status.setText("Rewind unavailable: "+e.getMessage());startLoop();});}
+            }catch(Exception e){runOnUiThread(()->{menuOpen=false;report("Rewind unavailable: "+e.getMessage());startLoop();});}
         });
     }
     private void changeRewind(boolean enabled){
         busy=true;menuOpen=false;
         player.execute(()->{String message;try{nativeRewindEnable(enabled?1:0);rewindEnabled=enabled;settings.edit().putBoolean("rewind",enabled).apply();message=enabled?"Rewind enabled; recording history":"Rewind disabled";}
         catch(Exception e){message="Rewind unavailable: "+e.getMessage();}
-        final String result=message;runOnUiThread(()->{busy=false;status.setText(result);startLoop();});});
+        final String result=message;runOnUiThread(()->{busy=false;report(result);startLoop();});});
     }
     private void performRewind(int samples){
         busy=true;menuOpen=false;
         player.execute(()->{String message;try{int n=nativeRewind(samples);message=n==0?"No rewind history yet":"Rewound approximately "+(n/2.0)+" s";}catch(Exception e){message="Rewind failed: "+e.getMessage();}
-        final String result=message;runOnUiThread(()->{busy=false;paused=false;status.setText(result);startLoop();});});
+        final String result=message;runOnUiThread(()->{busy=false;paused=false;report(result);startLoop();});});
     }
     private void showSpeed(){
         menuOpen=true;int[] values={1,2,3,4,0};String[] names={"1× Normal","2×","3×","4×","Unlimited"};
@@ -276,7 +287,7 @@ public final class MainActivity extends Activity {
         d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
     }
     private void confirmImport(){
-        if(!loaded){status.setText("Open a ROM before importing a save");startLoop();return;}
+        if(!loaded){report("Open a ROM before importing a save");startLoop();return;}
         menuOpen=true;
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Replace current cartridge save?")
             .setMessage("The existing .sav will be backed up privately and the game will restart with the imported save. Use a .sav for this exact ROM.")
@@ -285,13 +296,13 @@ public final class MainActivity extends Activity {
         d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
     }
     private void pickSave(boolean importSave){
-        if(!loaded){status.setText("Open a ROM before transferring a save");startLoop();return;}
+        if(!loaded){report("Open a ROM before transferring a save");startLoop();return;}
         stopLoop();busy=true;
         Intent intent=new Intent(importSave?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT);
         intent.setType(importSave?"*/*":"application/octet-stream");intent.addCategory(Intent.CATEGORY_OPENABLE);
         if(!importSave)intent.putExtra(Intent.EXTRA_TITLE,gameName.replaceAll("[^a-zA-Z0-9._ -]","_")+".sav");
         try{startActivityForResult(intent,importSave?IMPORT_SAVE:EXPORT_SAVE);}
-        catch(Exception e){busy=false;status.setText("Save picker unavailable: "+e.getMessage());startLoop();}
+        catch(Exception e){busy=false;report("Save picker unavailable: "+e.getMessage());startLoop();}
     }
     private byte[] readBounded(Uri uri,int max)throws Exception{
         try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream buf=new ByteArrayOutputStream()){
@@ -346,20 +357,20 @@ public final class MainActivity extends Activity {
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Reset cartridge?").setMessage("In-game progress since the last cartridge save will be lost. The .sav is retained.")
             .setPositiveButton("Reset",(dialog,which)->{menuOpen=false;busy=true;player.execute(()->{
                 try{nativeReset();runOnUiThread(()->{busy=false;paused=false;startLoop();});}
-                catch(Exception e){runOnUiThread(()->{busy=false;status.setText("Reset failed: "+e.getMessage());startLoop();});}
+                catch(Exception e){runOnUiThread(()->{busy=false;report("Reset failed: "+e.getMessage());startLoop();});}
             });}).setNegativeButton("Cancel",(dialog,which)->{menuOpen=false;startLoop();}).create();
         d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
     }
     private void pickScreenExport(){
-        if(!loaded||!screen.ready){status.setText("No game frame to capture");startLoop();return;}
+        if(!loaded||!screen.ready){report("No game frame to capture");startLoop();return;}
         ByteArrayOutputStream out=new ByteArrayOutputStream();screen.bitmap.compress(Bitmap.CompressFormat.PNG,100,out);pendingScreen=out.toByteArray();
         busy=true;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,gameName+"-screenshot.png");
-        try{startActivityForResult(i,EXPORT_SCREEN);}catch(Exception e){pendingScreen=null;busy=false;status.setText("Screenshot picker unavailable");startLoop();}
+        try{startActivityForResult(i,EXPORT_SCREEN);}catch(Exception e){pendingScreen=null;busy=false;report("Screenshot picker unavailable");startLoop();}
     }
     private void writeScreen(Uri uri){
         byte[] data=pendingScreen;pendingScreen=null;if(data==null){busy=false;startLoop();return;}
         player.execute(()->{String message;try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IllegalStateException("Cannot open output");out.write(data);message="Screenshot exported";}catch(Exception e){message="Screenshot failed: "+e.getMessage();}
-            final String result=message;runOnUiThread(()->{busy=false;status.setText(result);startLoop();});});
+            final String result=message;runOnUiThread(()->{busy=false;report(result);startLoop();});});
     }
     private void pickRom() {
         stopLoop();busy=true;
@@ -367,7 +378,7 @@ public final class MainActivity extends Activity {
         i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(i,OPEN_ROM); }
-        catch(Exception e) { busy=false;status.setText("ROM picker unavailable: "+e.getMessage()); startLoop(); }
+        catch(Exception e) { busy=false;report("ROM picker unavailable: "+e.getMessage()); startLoop(); }
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
@@ -381,7 +392,7 @@ public final class MainActivity extends Activity {
     }
     private void loadRom(Uri uri){
         stopLoop();busy=true;open.setEnabled(false);
-        status.setText("Loading cartridge…");
+        report("Loading cartridge…");
         final int generation=++uiGeneration;
         playbackGeneration=generation;
         player.execute(()-> {
@@ -400,9 +411,9 @@ public final class MainActivity extends Activity {
                 try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())title=c.getString(0).replaceFirst("(?i)\\.gba$","");}catch(Exception ignored){}
                 final String selectedName=title;
                 loaded=true;
-                runOnUiThread(()->{ if(destroyed)return;busy=false;paused=false;gameName=selectedName;rememberRom(uri,selectedName); status.setText(compiledBlocks>0?"Hybrid • "+compiledBlocks+" translated blocks":"Interpreter fallback • cartridge loaded");open.setEnabled(true);startLoop(); });
+                runOnUiThread(()->{ if(destroyed)return;busy=false;paused=false;gameName=selectedName;rememberRom(uri,selectedName); status.setText(compiledBlocks>0?"Hybrid • "+compiledBlocks+" translated blocks":"Interpreter fallback • cartridge loaded");open.setEnabled(true);launcher.setVisibility(View.GONE);startLoop(); });
             } catch(Exception e) {
-                runOnUiThread(()->{ if(destroyed)return;busy=false; status.setText("Could not load: "+e.getMessage());open.setEnabled(true);startLoop(); });
+                runOnUiThread(()->{ if(destroyed)return;busy=false; report("Could not load: "+e.getMessage());open.setEnabled(true);startLoop(); });
             }
         });
     }
@@ -447,7 +458,7 @@ public final class MainActivity extends Activity {
             }
             nativeSave();
         } catch(Exception e) {
-            runOnUiThread(()->{ if(generation==playbackGeneration){running=false;status.setText("Playback stopped: "+e.getMessage());} });
+            runOnUiThread(()->{ if(generation==playbackGeneration){running=false;report("Playback stopped: "+e.getMessage());} });
         } finally { if(audio!=null){audio.pause();audio.flush();audio.release();} }
     }
     @Override protected void onResume(){super.onResume();active=true;startLoop();}

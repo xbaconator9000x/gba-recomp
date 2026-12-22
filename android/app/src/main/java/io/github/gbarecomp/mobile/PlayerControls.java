@@ -40,11 +40,14 @@ public final class PlayerControls extends FrameLayout {
         {0xff201c33,0xff8779ad,0xff55486f,0xffc8bbe9,0xfff7efff,0xffeb99ff},
     };
     private final SharedPreferences prefs;
-    private final IntConsumer sink;
+    private final IntConsumer sink, quickAction;
+    private static final int SCREEN=-1;
     private final View screen;
     private final Overlay overlay;
     private final RectF screenRect=new RectF();
     private ControlLayout layout;
+    private DisplayLayout display;
+    private boolean snap=true;
     private int skin, customTint, selected=ControlLayout.DPAD;
     private boolean tintSet, editing, initial=true;
     private float opacity=1f;
@@ -52,11 +55,11 @@ public final class PlayerControls extends FrameLayout {
     private int currentMask;
     private int screenL,screenT,screenR,screenB;
 
-    public PlayerControls(Context context, View gameScreen, IntConsumer touchMaskSink) {
+    public PlayerControls(Context context, View gameScreen, IntConsumer touchMaskSink, IntConsumer quickActionSink) {
         super(context);
         if(gameScreen==null||touchMaskSink==null)throw new IllegalArgumentException("Screen and mask sink required");
         prefs=context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        sink=touchMaskSink;
+        sink=touchMaskSink;quickAction=quickActionSink;
         screen=gameScreen;
         layout=new ControlLayout(true);
         overlay=new Overlay(context);
@@ -71,8 +74,12 @@ public final class PlayerControls extends FrameLayout {
     private void loadProfile(boolean orientation) {
         landscape=orientation;
         layout=new ControlLayout(orientation);
+        display=new DisplayLayout(orientation);
         String p=prefix();
-        layout.decode(prefs.getString(p+"geometry",null));
+        // Old seven-control geometry has a deliberately new full-screen default.
+        layout.decode(prefs.getString(p+"geometry_v2",null));
+        display.decode(prefs.getString(p+"viewport",null));
+        snap=prefs.getBoolean(p+"snap",true);
         skin=Math.max(0,Math.min(SKINS.length-1,prefs.getInt(p+"skin",0)));
         opacity=ControlLayout.clamp(prefs.getFloat(p+"opacity",skin==3?.52f:.96f),.16f,1f);
         tintSet=prefs.getBoolean(p+"tint_set",false);
@@ -84,14 +91,14 @@ public final class PlayerControls extends FrameLayout {
 
     private void persist() {
         String p=prefix();
-        prefs.edit().putString(p+"geometry",layout.encode()).putInt(p+"skin",skin)
+        prefs.edit().putString(p+"geometry_v2",layout.encode()).putString(p+"viewport",display.encode()).putBoolean(p+"snap",snap).putInt(p+"skin",skin)
             .putFloat(p+"opacity",opacity).putBoolean(p+"tint_set",tintSet)
             .putInt(p+"tint",customTint).apply();
     }
 
     /** Stop touch presses on pause, menu opening, rotation or focus loss. */
     public void clearInput() {
-        if(overlay!=null)overlay.pointers.clear();
+        if(overlay!=null){overlay.pointers.clear();overlay.quickPointers.clear();}
         publishMask(0);
     }
 
@@ -111,7 +118,7 @@ public final class PlayerControls extends FrameLayout {
         editing=true;
         overlay.dragPointer=-1;
         overlay.invalidate();
-        Toast.makeText(getContext(),"Drag a control; tap it and use − / + to resize. Done saves this orientation.",Toast.LENGTH_LONG).show();
+        Toast.makeText(getContext(),"Drag a control or screen; pinch or use − / + to resize. Done saves this orientation.",Toast.LENGTH_LONG).show();
     }
     public void finishEditing() {
         if(!editing)return;
@@ -132,10 +139,9 @@ public final class PlayerControls extends FrameLayout {
             initial=false;
         }
         setMeasuredDimension(w,h);
-        // Portrait uses upper half for the GBA display; landscape reserves
-        // two side rails. Intentional overlap is possible in the drag editor.
-        if(land)screenRect.set(.21f*w,.015f*h,.79f*w,.985f*h);
-        else screenRect.set(.02f*w,.015f*h,.98f*w,.475f*h);
+        float sw=display.width(w,h),sh=display.height(w,h);
+        float cx=display.centerX(w,h),cy=display.centerY(w,h);
+        screenRect.set(cx-sw/2,cy-sh/2,cx+sw/2,cy+sh/2);
         screenL=Math.round(screenRect.left);screenT=Math.round(screenRect.top);
         screenR=Math.round(screenRect.right);screenB=Math.round(screenRect.bottom);
         screen.measure(MeasureSpec.makeMeasureSpec(Math.max(1,screenR-screenL),MeasureSpec.EXACTLY),
@@ -164,8 +170,9 @@ public final class PlayerControls extends FrameLayout {
             "Skin: "+SKIN_NAMES[skin],
             "Button opacity: "+Math.round(opacity*100)+"%",
             "Button tint"+(tintSet?" • custom":" • skin default"),
-            "Reset positions / sizes",
-            "Reset skin / appearance"
+            "Reset layout and game screen",
+            "Reset skin / appearance",
+            "Show / hide individual controls"
         };
         new AlertDialog.Builder(getContext()).setTitle("Touch controls")
             .setItems(options,(dialog,which)->{
@@ -176,13 +183,25 @@ public final class PlayerControls extends FrameLayout {
                     case 3:tintDialog();break;
                     case 4:
                         new AlertDialog.Builder(getContext()).setTitle("Reset this layout?")
-                            .setMessage("Only the current orientation's button positions and sizes will reset.")
-                            .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,n)->{layout.reset();persist();overlay.invalidate();}).show();
+                            .setMessage("Only this orientation’s game screen and control layout will reset.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,n)->{layout.reset();display.reset();persist();requestLayout();overlay.invalidate();}).show();
                         break;
+                    case 6:visibilityDialog();break;
                     case 5:skin=0;opacity=.96f;tintSet=false;setBackgroundColor(SKINS[skin][0]);persist();overlay.invalidate();break;
                     default:break;
                 }
             }).setNegativeButton("Close",null).show();
+    }
+
+    private void visibilityDialog(){
+        String[] labels=ControlLayout.LABEL.clone();
+        labels[ControlLayout.MENU]+=" (always available)";
+        boolean[] values=layout.visible.clone();
+        new AlertDialog.Builder(getContext()).setTitle("Visible controls")
+            .setMultiChoiceItems(labels,values,(d,i,on)->{
+                if(i==ControlLayout.MENU){((AlertDialog)d).getListView().setItemChecked(i,true);return;}
+                layout.visible[i]=on;persist();overlay.invalidate();
+            }).setPositiveButton("Done",null).show();
     }
 
     private void chooseSkin(){
@@ -248,12 +267,13 @@ public final class PlayerControls extends FrameLayout {
     }
 
     private final class Overlay extends View {
-        final SparseIntArray pointers=new SparseIntArray();
+        final SparseIntArray pointers=new SparseIntArray(), quickPointers=new SparseIntArray();
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF box=new RectF(), minus=new RectF(), plus=new RectF(), done=new RectF();
+        final RectF box=new RectF(), minus=new RectF(), plus=new RectF(), done=new RectF(), selectScreen=new RectF(), hide=new RectF(), snapButton=new RectF();
         final Path cross=new Path();
         int dragPointer=-1;
-        float dragOffsetX,dragOffsetY;
+        float dragOffsetX,dragOffsetY,pinchStart,pinchScale;
+        private boolean pinching;
 
         Overlay(Context ctx){
             super(ctx);
@@ -270,10 +290,12 @@ public final class PlayerControls extends FrameLayout {
                 // Indicate the fixed game-screen area while editing. Buttons may be
                 // deliberately dragged above it to create an overlay layout.
                 p.setShader(null);
-                p.setColor(0x6633dcff);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));
+                p.setColor(0x3344a8c9);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));
+                for(int i=1;i<20;i++){float gx=w*i/20,gy=h*i/20;c.drawLine(gx,0,gx,h,p);c.drawLine(0,gy,w,gy,p);}
+                p.setColor(selected==SCREEN?0xff5be8ff:0x8833dcff);p.setStrokeWidth(dp(2));
                 c.drawRect(screenRect,p);p.setStyle(Paint.Style.FILL);
             }
-            for(int i=0;i<ControlLayout.COUNT;i++)drawControl(c,i,w,h);
+            for(int i=0;i<ControlLayout.COUNT;i++)if(editing||layout.visible[i])drawControl(c,i,w,h);
             if(editing)drawEditor(c,w,h);
         }
 
@@ -315,9 +337,13 @@ public final class PlayerControls extends FrameLayout {
                 c.drawRoundRect(box,round,round,p);p.setStyle(Paint.Style.FILL);
                 String name=ControlLayout.LABEL[i];
                 p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);
-                p.setTextSize(Math.min(hy*.9f,hx*(name.length()>2?.37f: .93f)));
+                p.setTextSize(Math.min(hy*1.1f,hx*(name.length()>2?1.5f/name.length(): .93f)));
                 p.setColor(controlColor(palette[4]));
                 c.drawText(name,x,y-(p.ascent()+p.descent())/2,p);
+            }
+            if(editing&&!layout.visible[i]){
+                p.setColor(0xbb172031);c.drawRoundRect(box,dp(6),dp(6),p);
+                p.setColor(0xffecf4ff);p.setTextSize(Math.max(dp(9),hy*.60f));c.drawText("hidden",x,y-(p.ascent()+p.descent())/2,p);
             }
             if(editing&&i==selected){
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(3));p.setColor(0xff5be8ff);
@@ -332,16 +358,17 @@ public final class PlayerControls extends FrameLayout {
         }
 
         private void drawEditor(Canvas c,float w,float h){
-            // Compact toolbar, deliberately over the top of the map only in edit mode.
-            float chip=Math.min(dp(48),w*.12f),gap=Math.max(dp(4),w*.008f),top=dp(6),height=dp(38);
-            float full=chip*3+gap*2,base=(w-full)/2;
-            minus.set(base,top,base+chip,top+height);
-            plus.set(base+chip+gap,top,base+2*chip+gap,top+height);
-            done.set(base+2*(chip+gap),top,base+3*chip+2*gap,top+height);
-            toolbarChip(c,minus,"−");toolbarChip(c,plus,"+");toolbarChip(c,done,"DONE");
+            float gap=dp(3),chip=Math.min(dp(58),(w-gap*5)/6),top=dp(4),height=dp(40);
+            float full=chip*6+gap*5,base=(w-full)/2;
+            RectF[] rects={selectScreen,minus,plus,hide,snapButton,done};
+            String[] labels={"SCREEN","−","+",selected==SCREEN?"—":selected==ControlLayout.MENU?"LOCK":layout.visible[selected]?"HIDE":"SHOW",snap?"SNAP ON":"SNAP OFF","DONE"};
+            for(int i=0;i<rects.length;i++){
+                rects[i].set(base+i*(chip+gap),top,base+i*(chip+gap)+chip,top+height);
+                toolbarChip(c,rects[i],labels[i]);
+            }
             p.setShader(null);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);
             p.setTextSize(dp(11));p.setColor(0xff102a34);
-            String caption=ControlLayout.LABEL[selected]+" • drag / resize";
+            String caption=(selected==SCREEN?"Game screen":ControlLayout.LABEL[selected])+" • drag / pinch / resize";
             float width=p.measureText(caption)+dp(10),cy=top+height+dp(16);
             box.set(w/2-width/2,cy-dp(11),w/2+width/2,cy+dp(5));
             p.setColor(0xccd7f6ff);c.drawRoundRect(box,dp(5),dp(5),p);
@@ -351,7 +378,7 @@ public final class PlayerControls extends FrameLayout {
         private void toolbarChip(Canvas c,RectF rect,String text){
             p.setColor(0xee1c3141);p.setShader(null);c.drawRoundRect(rect,dp(7),dp(7),p);
             p.setColor(0xfff4fbff);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);
-            p.setTextSize(dp(text.length()>2?11:21));
+            p.setTextSize(Math.min(dp(text.length()>2?11:21),rect.width()/(text.length()*.62f)));
             c.drawText(text,rect.centerX(),rect.centerY()-(p.ascent()+p.descent())/2,p);
         }
 
@@ -360,53 +387,73 @@ public final class PlayerControls extends FrameLayout {
         }
 
         private boolean playTouch(MotionEvent e){
-            int action=e.getActionMasked(),index=e.getActionIndex();
-            switch(action){
-                case MotionEvent.ACTION_DOWN:
-                    pointers.clear();
-                    // fall through
-                case MotionEvent.ACTION_POINTER_DOWN:
-                case MotionEvent.ACTION_MOVE:
-                    for(int i=0;i<e.getPointerCount();i++)pointers.put(e.getPointerId(i),layout.inputAt(e.getX(i),e.getY(i),getWidth(),getHeight()));
-                    break;
-                case MotionEvent.ACTION_POINTER_UP:
-                    pointers.delete(e.getPointerId(index));break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    pointers.clear();break;
-                default:return true;
+            int action=e.getActionMasked(),index=e.getActionIndex(),fired=-1;
+            if(action==MotionEvent.ACTION_CANCEL){pointers.clear();quickPointers.clear();publishMask(0);return true;}
+            if(action==MotionEvent.ACTION_DOWN){pointers.clear();quickPointers.clear();}
+            if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
+                int pick=layout.find(e.getX(index),e.getY(index),getWidth(),getHeight());
+                if(pick>=ControlLayout.GAME_COUNT)quickPointers.put(e.getPointerId(index),pick);
             }
-            int out=0;
-            for(int i=0;i<pointers.size();i++)out|=pointers.valueAt(i);
+            boolean up=action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP;
+            if(up){
+                int id=e.getPointerId(index),start=quickPointers.get(id,-1);
+                if(start>=0&&layout.find(e.getX(index),e.getY(index),getWidth(),getHeight())==start)fired=start;
+                pointers.delete(id);quickPointers.delete(id);
+            }
+            for(int i=0;i<e.getPointerCount();i++){
+                if(up&&i==index)continue;
+                int id=e.getPointerId(i);
+                if(quickPointers.get(id,-1)<0)pointers.put(id,layout.inputAt(e.getX(i),e.getY(i),getWidth(),getHeight()));
+            }
+            int out=0;for(int i=0;i<pointers.size();i++)out|=pointers.valueAt(i);
+            if(action==MotionEvent.ACTION_UP){pointers.clear();quickPointers.clear();out=0;}
             publishMask(out);
+            if(fired>=0&&quickAction!=null){clearInput();quickAction.accept(fired);}
             return true;
         }
-
+        private float quantize(float p,float total){return snap?Math.round(p/total*20f)*total/20f:p;}
+        private float selectedSize(){return selected==SCREEN?display.scale:layout.size[selected];}
+        private void resizeSelected(float value){
+            if(selected==SCREEN){display.resize(value,getWidth(),getHeight());requestLayout();}
+            else layout.resize(selected,value,getWidth(),getHeight());
+            invalidate();
+        }
+        private float distance(MotionEvent e){return (float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1));}
         private boolean editTouch(MotionEvent e){
             int action=e.getActionMasked(),index=e.getActionIndex();
             if(action==MotionEvent.ACTION_DOWN){
-                float x=e.getX(),y=e.getY();
+                float x=e.getX(),y=e.getY();pinching=false;
                 if(done.contains(x,y)){finishEditing();return true;}
-                if(minus.contains(x,y)||plus.contains(x,y)){
-                    layout.resize(selected,layout.size[selected]+(plus.contains(x,y)?.018f:-.018f),getWidth(),getHeight());
+                if(selectScreen.contains(x,y)){selected=SCREEN;invalidate();return true;}
+                if(snapButton.contains(x,y)){snap=!snap;persist();invalidate();return true;}
+                if(hide.contains(x,y)){
+                    if(selected>=0&&selected!=ControlLayout.MENU)layout.visible[selected]=!layout.visible[selected];
                     persist();invalidate();return true;
                 }
-                int pick=layout.find(x,y,getWidth(),getHeight());
-                if(pick>=0){
-                    selected=pick;dragPointer=e.getPointerId(index);
-                    dragOffsetX=layout.centerX(pick,getWidth(),getHeight())-x;
-                    dragOffsetY=layout.centerY(pick,getWidth(),getHeight())-y;
-                    invalidate();
+                if(minus.contains(x,y)||plus.contains(x,y)){
+                    resizeSelected(selectedSize()+(plus.contains(x,y)?1:-1)*(selected==SCREEN?.05f:.022f));
+                    persist();return true;
                 }
-            }else if(action==MotionEvent.ACTION_MOVE && dragPointer>=0){
+                int pick=layout.find(x,y,getWidth(),getHeight(),true);
+                if(pick<0&&!screenRect.contains(x,y))return true;
+                selected=pick;dragPointer=e.getPointerId(index);
+                dragOffsetX=(selected==SCREEN?display.centerX(getWidth(),getHeight()):layout.centerX(pick,getWidth(),getHeight()))-x;
+                dragOffsetY=(selected==SCREEN?display.centerY(getWidth(),getHeight()):layout.centerY(pick,getWidth(),getHeight()))-y;
+                invalidate();
+            }else if(action==MotionEvent.ACTION_POINTER_DOWN&&e.getPointerCount()==2&&dragPointer>=0){
+                pinchStart=distance(e);pinchScale=selectedSize();pinching=pinchStart>1;
+            }else if(action==MotionEvent.ACTION_MOVE&&pinching&&e.getPointerCount()>=2){
+                resizeSelected(pinchScale*distance(e)/pinchStart);
+            }else if(action==MotionEvent.ACTION_MOVE&&dragPointer>=0){
                 int pointer=e.findPointerIndex(dragPointer);
                 if(pointer>=0){
-                    layout.move(selected,e.getX(pointer)+dragOffsetX,e.getY(pointer)+dragOffsetY,getWidth(),getHeight());
+                    float x=quantize(e.getX(pointer)+dragOffsetX,getWidth()),y=quantize(e.getY(pointer)+dragOffsetY,getHeight());
+                    if(selected==SCREEN){display.move(x,y,getWidth(),getHeight());requestLayout();}
+                    else layout.move(selected,x,y,getWidth(),getHeight());
                     invalidate();
                 }
-            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||
-                    (action==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(index)==dragPointer)){
-                if(dragPointer>=0){dragPointer=-1;persist();}
+            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_UP){
+                if(pinching||dragPointer>=0){dragPointer=-1;pinching=false;persist();}
             }
             return true;
         }
