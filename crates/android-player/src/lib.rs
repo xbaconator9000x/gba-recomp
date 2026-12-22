@@ -59,10 +59,7 @@ impl Player {
             self.machine.bus.audio_buf.clear();
             return Err("Guest frame stalled".into());
         }
-        for (dst, &c) in out.iter_mut().zip(&self.machine.bus.framebuffer) {
-            let e = |v: u16| ((v << 3) | (v >> 2)) as u32;
-            *dst = (0xff000000 | (e(c & 31) << 16) | (e((c >> 5) & 31) << 8) | e((c >> 10) & 31)) as i32;
-        }
+        self.copy_frame(out);
         let count = self.machine.bus.audio_buf.len().min(audio.len()) & !1;
         audio[..count].copy_from_slice(&self.machine.bus.audio_buf[..count]);
         self.machine.bus.audio_buf.clear();
@@ -76,6 +73,21 @@ impl Player {
             }
         }
         Ok(count)
+    }
+
+    fn copy_frame(&self,out:&mut [i32]) {
+        for (dst, &c) in out.iter_mut().zip(&self.machine.bus.framebuffer) {
+            let e = |v: u16| ((v << 3) | (v >> 2)) as u32;
+            *dst = (0xff000000 | (e(c & 31) << 16) | (e((c >> 5) & 31) << 8) | e((c >> 10) & 31)) as i32;
+        }
+    }
+    /// Restore samples and copy precisely that snapshot's LCD, without running
+    /// another guest frame or changing the capture/backup semantics.
+    pub fn rewind_frame(&mut self,samples:usize,out:&mut [i32])->Result<usize,String>{
+        if out.len()!=WIDTH*HEIGHT{return Err("Wrong frame buffer size".into())}
+        let n=self.rewind_steps(samples)?;
+        if n>0{self.copy_frame(out);}
+        Ok(n)
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
@@ -313,6 +325,20 @@ mod jni_bridge {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeRewindFrame(mut env:JNIEnv,_:JClass,steps:jint,pixels:JIntArray)->jint {
+        let result=(||->Result<usize,String>{
+            if env.get_array_length(&pixels).map_err(|e|e.to_string())? as usize!=WIDTH*HEIGHT{return Err("Invalid rewind frame array length".into())}
+            let mut guard=PLAYER.lock().map_err(|_|"Player lock failed".to_string())?;
+            let p=guard.as_mut().ok_or("No cartridge loaded")?;
+            let mut frame=[0i32;WIDTH*HEIGHT];
+            let n=p.rewind_frame(steps.clamp(1,32) as usize,&mut frame)?;
+            if n>0{env.set_int_array_region(&pixels,0,&frame).map_err(|e|e.to_string())?;}
+            Ok(n)
+        })();
+        match result{Ok(n)=>n as jint,Err(e)=>fail(&mut env,e)}
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeSave(mut env: JNIEnv, _: JClass) -> jint {
         let result = PLAYER.lock().map_err(|_| "Player lock failed".to_string())
             .and_then(|mut g| if let Some(p) = g.as_mut() { p.save() } else { Ok(()) });
@@ -418,6 +444,26 @@ mod tests {
         p.set_rewind(true).unwrap();
         p.rewind.capture(&p.machine).unwrap();p.machine.bus.load_save_data(&a);p.rewind.capture(&p.machine).unwrap();
         assert_eq!(p.rewind_steps(2).unwrap(),2); assert_eq!(p.machine.bus.save_data().unwrap(),b);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rewind_frame_copies_restored_lcd_without_advancing(){
+        let dir=std::env::temp_dir().join(format!("gba-rewind-lcd-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut p=Player::new(rom(),dir.join("test.sav")).unwrap();
+        p.set_rewind(true).unwrap();
+        p.machine.bus.framebuffer[0]=0x001f;
+        let saved=p.machine.save_state().unwrap();
+        p.rewind.capture(&p.machine).unwrap();
+        p.machine.bus.framebuffer[0]=0x03e0;
+        assert!(p.rewind_frame(1,&mut [0i32;1]).is_err());
+        assert_eq!(p.rewind_samples(),1);
+        let mut pixels=vec![0;WIDTH*HEIGHT];
+        assert_eq!(p.rewind_frame(1,&mut pixels).unwrap(),1);
+        assert_eq!(pixels[0] as u32,0xffff0000);
+        assert_eq!(p.machine.save_state().unwrap(),saved);
+        assert_eq!(p.rewind_frame(1,&mut pixels).unwrap(),0);
         fs::remove_dir_all(dir).unwrap();
     }
 

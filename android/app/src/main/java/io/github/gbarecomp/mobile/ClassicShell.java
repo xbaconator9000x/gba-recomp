@@ -2,7 +2,6 @@ package io.github.gbarecomp.mobile;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.CornerPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -15,7 +14,7 @@ import android.graphics.Typeface;
 final class ClassicShell {
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r=new RectF();
-    private final Path cross=new Path(),mark=new Path();
+    private final Path mark=new Path();
 
     private static int mix(int a,int b,float f){
         return Color.rgb(Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*f),
@@ -31,7 +30,7 @@ final class ClassicShell {
     private void rect(Canvas c,float left,float top,float right,float bottom,float round){
         r.set(left,top,right,bottom);c.drawRoundRect(r,round,round,p);
     }
-    void shell(Canvas c,float w,float h,RectF viewport,ControlLayout layout,int body){
+    void shell(Canvas c,float w,float h,RectF viewport,ControlLayout layout,int body,boolean translucent){
         if(w<=0||h<=0)return;
         float s=Math.min(w,h);
         c.drawColor(mix(body,Color.BLACK,.52f));
@@ -41,6 +40,21 @@ final class ClassicShell {
         rect(c,s*.009f,s*.009f,w-s*.009f,h-s*.009f,s*.066f);
         stroke(mix(body,Color.BLACK,.31f),Math.max(1,s*.004f));
         rect(c,s*.017f,s*.017f,w-s*.017f,h-s*.017f,s*.059f);
+        if(translucent){
+            // Suggest coloured transparent plastic using abstract moulding and
+            // circuit traces behind the game and controls, not a real circuit board.
+            float step=s*.095f;
+            p.setStrokeCap(Paint.Cap.ROUND);
+            for(int side=0;side<2;side++){
+                float x=side==0?s*.04f:w-s*.04f,sign=side==0?1:-1;
+                for(int j=0;j<8;j++){
+                    float y=h*.12f+j*h*.105f;
+                    stroke(alpha(mix(body,Color.WHITE,.67f),.18f),Math.max(1,s*.002f));
+                    c.drawLine(x,y,x+sign*step,y,p);c.drawLine(x+sign*step,y,x+sign*step*1.30f,y+s*.022f,p);
+                    fill(alpha(mix(body,Color.BLACK,.55f),.25f));c.drawCircle(x+sign*step*1.30f,y+s*.022f,s*.010f,p);
+                }
+            }
+        }
         // Screen bezel is entirely behind the game child. Never mask a game pixel.
         float bezel=s*.019f;
         fill(mix(body,Color.BLACK,.73f));
@@ -68,25 +82,31 @@ final class ClassicShell {
         }
     }
     private static boolean inside(float x,float y,float hx,float hy,float w,float h){return x-hx>0&&y-hy>0&&x+hx<w&&y+hy<h;}
-    private void crossPath(float x,float y,float lim,float arm){
-        cross.reset();cross.moveTo(x-arm,y-lim);cross.lineTo(x+arm,y-lim);
-        cross.lineTo(x+arm,y-arm);cross.lineTo(x+lim,y-arm);cross.lineTo(x+lim,y+arm);
-        cross.lineTo(x+arm,y+arm);cross.lineTo(x+arm,y+lim);cross.lineTo(x-arm,y+lim);
-        cross.lineTo(x-arm,y+arm);cross.lineTo(x-lim,y+arm);cross.lineTo(x-lim,y-arm);cross.lineTo(x-arm,y-arm);cross.close();
+    // Render the cross using only rectangles and axis-aligned lines. This
+    // avoids Android's complex path tessellation entirely for the D-pad.
+    private void fillCross(Canvas c,float x,float y,float lim,float arm){
+        c.drawRect(x-lim,y-arm,x+lim,y+arm,p);
+        c.drawRect(x-arm,y-lim,x+arm,y-arm,p);
+        c.drawRect(x-arm,y+arm,x+arm,y+lim,p);
     }
-    void key(Canvas c,int i,float x,float y,float hx,float hy,int top,int bottom,int outline,int text,int accent,float opacity,int mask){
+    private void strokeCross(Canvas c,float x,float y,float lim,float arm){
+        float[] xs={-arm,arm,arm,lim,lim,arm,arm,-arm,-arm,-lim,-lim,-arm},
+                ys={-lim,-lim,-arm,-arm,arm,arm,lim,lim,arm,arm,-arm,-arm};
+        p.setStrokeCap(Paint.Cap.SQUARE);
+        for(int i=0;i<12;i++){int j=(i+1)%12;c.drawLine(x+xs[i],y+ys[i],x+xs[j],y+ys[j],p);}
+        p.setStrokeCap(Paint.Cap.BUTT);
+    }
+    void key(Canvas c,int i,float x,float y,float hx,float hy,int top,int bottom,int outline,int text,int accent,int shellText,float opacity,int mask){
         boolean pressed=i==ControlLayout.DPAD?(mask&240)!=0:(mask&ControlLayout.BIT[i])!=0;
         float depression=pressed?hy*.025f:0;
         if(i==ControlLayout.DPAD){
-            // Cross-shaped recess beneath a softly bevelled cross, not a round pad.
-            crossPath(x,y,hx*.98f,hx*.365f);
-            fill(alpha(mix(outline,Color.BLACK,.30f),opacity));p.setPathEffect(new CornerPathEffect(hx*.050f));c.drawPath(cross,p);
-            crossPath(x,y+depression,hx*.91f,hx*.300f);
+            // Orthogonal cross-shaped recess. Avoid GPU CornerPathEffect tessellation
+            // artifacts observed on the slow Android preview emulator.
+            fill(alpha(mix(outline,Color.BLACK,.30f),opacity));fillCross(c,x,y,hx*.98f,hx*.365f);
             gradient(x,y-hy,x,y+hy,alpha(mix(top,Color.BLACK,.40f),opacity),alpha(mix(bottom,Color.BLACK,.23f),opacity));
-            p.setPathEffect(new CornerPathEffect(hx*.037f));c.drawPath(cross,p);
-            stroke(alpha(outline,opacity),Math.max(1,hx*.024f));p.setPathEffect(new CornerPathEffect(hx*.037f));c.drawPath(cross,p);
-            crossPath(x,y+depression,hx*.875f,hx*.275f);
-            stroke(alpha(mix(top,Color.WHITE,.07f),opacity*.44f),Math.max(1,hx*.013f));p.setPathEffect(new CornerPathEffect(hx*.027f));c.drawPath(cross,p);
+            fillCross(c,x,y+depression,hx*.91f,hx*.300f);
+            stroke(alpha(outline,opacity),Math.max(1,hx*.024f));strokeCross(c,x,y+depression,hx*.91f,hx*.300f);
+            stroke(alpha(mix(top,Color.WHITE,.07f),opacity*.44f),Math.max(1,hx*.013f));strokeCross(c,x,y+depression,hx*.875f,hx*.275f);
             fill(alpha(mix(bottom,Color.BLACK,.37f),opacity));c.drawCircle(x,y+depression,hx*.127f,p);
             stroke(alpha(mix(top,Color.WHITE,.10f),opacity*.45f),Math.max(1,hx*.015f));c.drawCircle(x,y+depression,hx*.111f,p);
             direction(c,x,y+depression,hx,0,(mask&ControlLayout.UP)!=0,accent,bottom,opacity);
@@ -114,7 +134,7 @@ final class ClassicShell {
         }else if(i==ControlLayout.START||i==ControlLayout.SELECT){
             // Original small oval controls, with the name engraved above the key.
             float xx=hx*.82f,yy=hy*.45f,cy=y+hy*.36f;
-            label(c,ControlLayout.LABEL[i],x,y-hy*.50f,hy*.50f,alpha(text,opacity));
+            label(c,ControlLayout.LABEL[i],x,y-hy*.50f,hy*.50f,alpha(shellText,opacity));
             fill(alpha(outline,opacity));rect(c,x-xx,cy-yy,x+xx,cy+yy,yy);
             gradient(x,cy-yy,x,cy+yy,alpha(top,opacity),alpha(bottom,opacity));
             rect(c,x-xx*.94f,cy-yy*.80f+depression,x+xx*.94f,cy+yy*.80f+depression,yy*.80f);

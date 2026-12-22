@@ -32,17 +32,8 @@ import java.util.function.IntConsumer;
 public final class PlayerControls extends FrameLayout {
     private static final String PREFS="player_controls_v1";
     private static final int CLASSIC_DEFAULT=4;
-    private static final String[] SKIN_NAMES={"Charcoal", "Mint handheld", "Retro sand", "Transparent violet", "Classic Indigo", "Classic Graphite", "Classic Jade"};
-    private static final int[][] SKINS={
-        // body, key top, key bottom, outline, text, active/accent
-        {0xff172031,0xff64738c,0xff34435a,0xffa9b7cc,0xfff5f7ff,0xff72ccff},
-        {0xff294c44,0xff8cbda7,0xff497c67,0xffbddece,0xff102e26,0xffd5fba8},
-        {0xffd6cab5,0xffc6b89e,0xff947e67,0xfff4e9d5,0xff392a25,0xffa74c61},
-        {0xff201c33,0xff8779ad,0xff55486f,0xffc8bbe9,0xfff7efff,0xffeb99ff},
-        {0xff514982,0xff77778c,0xff292b3d,0xff181926,0xfff1edf9,0xffb8b2f3},
-        {0xff39444d,0xff777e84,0xff242a30,0xff141a1e,0xffeef3f4,0xffb3d6e3},
-        {0xff386b64,0xff8da49a,0xff263f3c,0xff14312c,0xffe9f7ef,0xffc2e5bc},
-    };
+    private static final String[] SKIN_NAMES=SkinColours.NAMES;
+    private static final int[][] SKINS=SkinColours.PALETTES;
     private final SharedPreferences prefs;
     private final IntConsumer sink, quickAction;
     private static final int SCREEN=-1;
@@ -53,11 +44,13 @@ public final class PlayerControls extends FrameLayout {
     private ControlLayout layout;
     private DisplayLayout display;
     private boolean snap=true;
-    private int skin, customTint, selected=ControlLayout.DPAD;
-    private boolean tintSet, editing, initial=true;
+    private int skin, customTint, customShell, customAccent, selected=ControlLayout.DPAD;
+    private boolean tintSet, shellSet, accentSet, editing, initial=true;
     private float opacity=1f;
     private boolean landscape=true;
     private int currentMask;
+    private int transportSpeed=1, rewindSamples;
+    private boolean recordingRewind, rewinding;
     private int screenL,screenT,screenR,screenB;
 
     public PlayerControls(Context context, View gameScreen, IntConsumer touchMaskSink, IntConsumer quickActionSink) {
@@ -88,11 +81,19 @@ public final class PlayerControls extends FrameLayout {
         snap=prefs.getBoolean(p+"snap",true);
         skin=Math.max(0,Math.min(SKINS.length-1,prefs.getInt(p+"skin",CLASSIC_DEFAULT)));
         if(!layout.decode(savedGeometry)&&classic())layout.classicDefaults();
+        // Upgrade the previous standard shortcut dimensions to the wider inline
+        // strips without moving them or replacing custom-sized controls.
+        if(savedGeometry!=null&&landscape&&!prefs.getBoolean(p+"transport_v1",false)){
+            for(int i:new int[]{ControlLayout.SPEED,ControlLayout.REWIND})
+                if(Math.abs(layout.size[i]-.19f)<.0001f||Math.abs(layout.size[i]-.23f)<.0001f)layout.size[i]=.26f;
+        }
         opacity=ControlLayout.clamp(prefs.getFloat(p+"opacity",skin==3?.52f:.96f),.16f,1f);
         tintSet=prefs.getBoolean(p+"tint_set",false);
         customTint=prefs.getInt(p+"tint",0xff56b29b)|0xff000000;
+        shellSet=prefs.getBoolean(p+"shell_set",false);customShell=prefs.getInt(p+"shell",SKINS[skin][0])|0xff000000;
+        accentSet=prefs.getBoolean(p+"accent_set",false);customAccent=prefs.getInt(p+"accent",SKINS[skin][5])|0xff000000;
         selected=ControlLayout.DPAD;
-        setBackgroundColor(SKINS[skin][0]);
+        setBackgroundColor(shellColour());
         overlay.invalidate();
     }
 
@@ -100,14 +101,22 @@ public final class PlayerControls extends FrameLayout {
         String p=prefix();
         prefs.edit().putString(p+"geometry_v2",layout.encode()).putString(p+"viewport",display.encode()).putBoolean(p+"snap",snap).putInt(p+"skin",skin)
             .putFloat(p+"opacity",opacity).putBoolean(p+"tint_set",tintSet)
-            .putInt(p+"tint",customTint).apply();
+            .putInt(p+"tint",customTint).putBoolean(p+"shell_set",shellSet).putInt(p+"shell",customShell).putBoolean(p+"accent_set",accentSet).putInt(p+"accent",customAccent).putBoolean(p+"transport_v1",true).apply();
     }
 
     /** Stop touch presses on pause, menu opening, rotation or focus loss. */
     public void clearInput() {
-        if(overlay!=null){overlay.pointers.clear();overlay.quickPointers.clear();}
+        if(overlay!=null){overlay.cancelRewindGesture();overlay.pointers.clear();overlay.quickPointers.clear();overlay.speedPointers.clear();}
         publishMask(0);
     }
+
+    /** Keep the live transport strip in sync with the serialized native player. */
+    public void setTransportState(int speed,boolean recording,int samples,boolean rewinding){
+        if(transportSpeed!=speed||recordingRewind!=recording||rewindSamples!=samples||this.rewinding!=rewinding){
+            transportSpeed=speed;recordingRewind=recording;rewindSamples=Math.max(0,samples);this.rewinding=rewinding;overlay.invalidate();
+        }
+    }
+    public void clearGameInput(){if(overlay!=null)overlay.pointers.clear();publishMask(0);}
 
     private void publishMask(int value) {
         int m=ControlLayout.withoutOpposites(value);
@@ -181,7 +190,9 @@ public final class PlayerControls extends FrameLayout {
             "Reset skin / appearance",
             "Show / hide individual controls",
             "Apply classic handheld layout and skin",
-            "Restore layout before classic preset"
+            "Restore layout before classic preset",
+            "Shell colour"+(shellSet?" • custom":" • skin default"),
+            "Accent colour"+(accentSet?" • custom":" • skin default")
         };
         new AlertDialog.Builder(getContext()).setTitle("Touch controls")
             .setItems(options,(dialog,which)->{
@@ -189,7 +200,9 @@ public final class PlayerControls extends FrameLayout {
                     case 0:startEditing();break;
                     case 1:chooseSkin();break;
                     case 2:opacityDialog();break;
-                    case 3:tintDialog();break;
+                    case 3:colourDialog(1);break;
+                    case 9:colourDialog(0);break;
+                    case 10:colourDialog(2);break;
                     case 4:
                         new AlertDialog.Builder(getContext()).setTitle("Reset this layout?")
                             .setMessage("Only this orientation’s game screen and control layout will reset.")
@@ -207,7 +220,7 @@ public final class PlayerControls extends FrameLayout {
                         if(layout.decode(prefs.getString(prefix()+"before_classic_geometry",null))){persist();invalidate();overlay.invalidate();}
                         else Toast.makeText(getContext(),"No pre-classic layout saved for this orientation.",Toast.LENGTH_SHORT).show();
                         break;
-                    case 5:skin=CLASSIC_DEFAULT;opacity=.96f;tintSet=false;setBackgroundColor(SKINS[skin][0]);persist();invalidate();overlay.invalidate();break;
+                    case 5:applySkin(skin);break;
                     default:break;
                 }
             }).setNegativeButton("Close",null).show();
@@ -226,14 +239,14 @@ public final class PlayerControls extends FrameLayout {
 
     private boolean classic(){return skin>=CLASSIC_DEFAULT;}
     private void applySkin(int index){
-        skin=index;opacity=index==3?.52f:.96f;tintSet=false;
-        setBackgroundColor(SKINS[skin][0]);
+        skin=index;opacity=index==3?.52f:.96f;tintSet=false;shellSet=false;accentSet=false;
+        setBackgroundColor(shellColour());
         persist();invalidate();overlay.invalidate();
     }
 
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);
-        if(classic())classicShell.shell(c,getWidth(),getHeight(),screenRect,layout,SKINS[skin][0]);
+        if(classic())classicShell.shell(c,getWidth(),getHeight(),screenRect,layout,shellColour(),SkinColours.translucent(skin));
     }
 
     private void chooseSkin(){
@@ -265,23 +278,62 @@ public final class PlayerControls extends FrameLayout {
         dialog.show();
     }
 
-    private void tintDialog(){
-        EditText value=new EditText(getContext());
-        value.setSingleLine(true);value.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        value.setText(String.format(Locale.ROOT,"#%06X",(tintSet?customTint:SKINS[skin][1])&0xffffff));
-        AlertDialog d=new AlertDialog.Builder(getContext()).setTitle("Custom button colour")
-            .setMessage("Enter a hex RGB colour; e.g. #56B29B.")
-            .setView(value).setNegativeButton("Cancel",null)
-            .setNeutralButton("Skin default",(x,n)->{tintSet=false;persist();overlay.invalidate();})
+    private int shellColour(){return shellSet?customShell:SKINS[skin][0];}
+    private int accentColour(){return accentSet?customAccent:SKINS[skin][5];}
+    private void colourDialog(int part){
+        String[] names={"Shell colour","Button colour","Accent colour"};
+        int initial=part==0?shellColour():part==1?(tintSet?customTint:SKINS[skin][1]):accentColour();
+        LinearLayout group=new LinearLayout(getContext());group.setOrientation(LinearLayout.VERTICAL);group.setPadding(dp(18),dp(8),dp(18),dp(5));
+        View swatch=new View(getContext());swatch.setBackgroundColor(initial);group.addView(swatch,new LinearLayout.LayoutParams(-1,dp(40)));
+        EditText value=new EditText(getContext());value.setSingleLine(true);value.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        value.setText(String.format(Locale.ROOT,"#%06X",initial&0xffffff));group.addView(value);
+        SeekBar[] sliders=new SeekBar[3];TextView[] numbers=new TextView[3];boolean[] syncing={false};
+        String[] channels={"R","G","B"};
+        for(int i=0;i<3;i++){
+            LinearLayout row=new LinearLayout(getContext());row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView tag=new TextView(getContext());tag.setText(channels[i]);row.addView(tag,new LinearLayout.LayoutParams(dp(22),-2));
+            SeekBar bar=new SeekBar(getContext());bar.setMax(255);bar.setProgress((initial>>(16-i*8))&255);sliders[i]=bar;
+            row.addView(bar,new LinearLayout.LayoutParams(0,-2,1));
+            TextView number=new TextView(getContext());number.setText(Integer.toString(bar.getProgress()));numbers[i]=number;row.addView(number,new LinearLayout.LayoutParams(dp(32),-2));
+            group.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        }
+        for(SeekBar bar:sliders)bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+            public void onProgressChanged(SeekBar b,int progress,boolean user){
+                if(syncing[0])return;syncing[0]=true;
+                int color=0xff000000|(sliders[0].getProgress()<<16)|(sliders[1].getProgress()<<8)|sliders[2].getProgress();
+                for(int i=0;i<3;i++)numbers[i].setText(Integer.toString(sliders[i].getProgress()));
+                swatch.setBackgroundColor(color);value.setText(String.format(Locale.ROOT,"#%06X",color&0xffffff));syncing[0]=false;
+            }
+        });
+        value.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                if(syncing[0]||!s.toString().trim().matches("#?[0-9a-fA-F]{6}"))return;
+                syncing[0]=true;int color=SkinColours.parseRgb(s.toString());swatch.setBackgroundColor(color);
+                for(int i=0;i<3;i++){int n=(color>>(16-i*8))&255;sliders[i].setProgress(n);numbers[i].setText(Integer.toString(n));}
+                syncing[0]=false;
+            }
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(group);
+        AlertDialog d=new AlertDialog.Builder(getContext()).setTitle(names[part])
+            .setMessage("Use the RGB sliders or enter a six-digit hex colour. Only this part of the current orientation changes.")
+            .setView(scroll).setNegativeButton("Cancel",null)
+            .setNeutralButton("Skin default",(x,n)->{setCustomColour(part,0,false);})
             .setPositiveButton("Apply",null).create();
         d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
-            String s=value.getText().toString().trim();
-            if(!s.matches("#?[0-9a-fA-F]{6}")){value.setError("Use exactly six hex digits");return;}
-            if(!s.startsWith("#"))s="#"+s;
-            customTint=Color.parseColor(s)|0xff000000;
-            tintSet=true;persist();overlay.invalidate();d.dismiss();
-        }));
-        d.show();
+            String entered=value.getText().toString().trim();
+            if(!entered.matches("#?[0-9a-fA-F]{6}")){value.setError("Use exactly six hex digits");return;}
+            setCustomColour(part,SkinColours.parseRgb(entered),true);d.dismiss();
+        }));d.show();
+    }
+    private void setCustomColour(int part,int color,boolean use){
+        if(part==0){shellSet=use;customShell=color;setBackgroundColor(shellColour());}
+        else if(part==1){tintSet=use;customTint=color;}
+        else{accentSet=use;customAccent=color;}
+        persist();invalidate();overlay.invalidate();
     }
 
     private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -295,7 +347,10 @@ public final class PlayerControls extends FrameLayout {
     }
 
     private final class Overlay extends View {
-        final SparseIntArray pointers=new SparseIntArray(), quickPointers=new SparseIntArray();
+        final SparseIntArray pointers=new SparseIntArray(), quickPointers=new SparseIntArray(), speedPointers=new SparseIntArray();
+        int rewindPointer=-1;
+        boolean holdStarted;
+        final Runnable holdRewind=()->{if(rewindPointer>=0&&!editing){holdStarted=true;if(quickAction!=null)quickAction.accept(TransportControls.REWIND_HOLD_START);}};
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF box=new RectF(), minus=new RectF(), plus=new RectF(), done=new RectF(), selectScreen=new RectF(), hide=new RectF(), snapButton=new RectF();
         final Path cross=new Path();
@@ -332,15 +387,19 @@ public final class PlayerControls extends FrameLayout {
             float hx=layout.halfW(i,w,h),hy=layout.halfH(i,w,h);
             box.set(x-hx,y-hy,x+hx,y+hy);
             boolean down=i==ControlLayout.DPAD?(currentMask&240)!=0:(currentMask&ControlLayout.BIT[i])!=0;
-            int[] palette=SKINS[skin];
-            int top=tintSet?mix(palette[1],customTint,.72f):palette[1];
-            int bottom=tintSet?mix(palette[2],customTint,.52f):palette[2];
+            int[] palette=SKINS[skin].clone();
+            palette[5]=accentColour();
+            int top=tintSet?customTint:palette[1];
+            int bottom=tintSet?mix(customTint,Color.BLACK,.48f):palette[2];
+            if(tintSet)palette[4]=SkinColours.legibleText(top);
             if(down){top=mix(top,palette[5],.56f);bottom=mix(bottom,palette[5],.35f);}
             p.setStyle(Paint.Style.FILL);p.setShader(null);
             p.setColor(((Math.round(opacity*95))<<24));
             float round=(i==ControlLayout.A||i==ControlLayout.B)?hx:hy*.48f;
-            if(classic()){
-                classicShell.key(c,i,x,y,hx,hy,top,bottom,palette[3],palette[4],palette[5],opacity,currentMask);
+            if(i==ControlLayout.SPEED||i==ControlLayout.REWIND){
+                drawTransport(c,i,x,y,hx,hy,palette);
+            }else if(classic()){
+                classicShell.key(c,i,x,y,hx,hy,top,bottom,palette[3],palette[4],palette[5],SkinColours.legibleText(shellColour()),opacity,currentMask);
             }else if(i==ControlLayout.DPAD){
                 // Round base and inset cross. The base is also a wide touch target.
                 c.drawCircle(x,y,hx*.94f,p);
@@ -381,6 +440,48 @@ public final class PlayerControls extends FrameLayout {
             }
         }
 
+        private void drawTransport(Canvas c,int i,float x,float y,float hx,float hy,int[] palette){
+            float xx=hx*.99f, yy=hy*.99f, radius=yy*.53f;
+            p.setShader(null);p.setColor(transportAlpha(0xde131923));c.drawRoundRect(x-xx,y-yy,x+xx,y+yy,radius,radius,p);
+            p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,hy*.045f));p.setColor(transportAlpha(0xca73829e));
+            c.drawRoundRect(x-xx,y-yy,x+xx,y+yy,radius,radius,p);p.setStyle(Paint.Style.FILL);
+            if(i==ControlLayout.SPEED){
+                float edge=xx/3f;
+                p.setColor(transportAlpha(0x77717f99));p.setStrokeWidth(Math.max(1,hy*.035f));
+                c.drawLine(x-edge,y-yy*.69f,x-edge,y+yy*.69f,p);
+                c.drawLine(x+edge,y-yy*.69f,x+edge,y+yy*.69f,p);
+                transportText(c,"−",x-2*edge,y,Math.min(hy,edge*.9f),transportSpeed==1?0xff8791a3:0xfff0f5ff);
+                transportText(c,TransportControls.speedLabel(transportSpeed),x,y,Math.min(hy*.91f,edge*.78f),transportSpeed==1?0xfff0f5ff:SkinColours.onDark(accentColour()));
+                transportText(c,"+",x+2*edge,y,Math.min(hy,edge*.9f),transportSpeed==0?0xff8791a3:0xfff0f5ff);
+            }else{
+                int accent=rewinding?0xffffd493:recordingRewind?SkinColours.onDark(accentColour()):0xffe4e9f3;
+                if(recordingRewind){
+                    p.setColor(transportAlpha(0x77717f99));p.setStrokeWidth(Math.max(1,hy*.035f));c.drawLine(x,y-yy*.68f,x,y+yy*.68f,p);
+                    String action=rewinding?"↶":"↶ 3s",history=TransportControls.historyTime(rewindSamples);
+                    transportText(c,action,x-xx*.50f,y-yy*.25f,Math.min(yy*.92f,xx*.9f/action.length()),accent);
+                    transportText(c,history,x+xx*.50f,y-yy*.25f,Math.min(yy*.92f,xx*.9f/history.length()),accent);
+                    transportText(c,rewinding?"ACTIVE":"HOLD",x-xx*.50f,y+yy*.47f,Math.min(yy*.50f,xx*.17f),0xffb9c4d6);
+                    transportText(c,"BUFFER",x+xx*.50f,y+yy*.47f,Math.min(yy*.50f,xx*.15f),0xffb9c4d6);
+                }else{
+                    transportText(c,"↶ ENABLE",x,y-yy*.25f,Math.min(yy*.76f,xx*.23f),accent);
+                    transportText(c,"REWIND OFF",x,y+yy*.44f,Math.min(yy*.47f,xx*.15f),0xffb9c4d6);
+                }
+            }
+        }
+        private void transportText(Canvas c,String text,float x,float y,float size,int color){
+            p.setShader(null);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextSize(Math.max(1,size));p.setTextAlign(Paint.Align.CENTER);
+            p.setColor(transportAlpha(color));c.drawText(text,x,y-(p.ascent()+p.descent())/2,p);
+        }
+        private int transportAlpha(int color){return (Math.round((color>>>24)*opacity)<<24)|(color&0xffffff);}
+        private void cancelRewindGesture(){
+            removeCallbacks(holdRewind);
+            if(rewindPointer>=0){rewindPointer=-1;}
+            if(holdStarted){holdStarted=false;if(quickAction!=null)quickAction.accept(TransportControls.REWIND_HOLD_END);}
+        }
+        private int speedPart(float x){
+            return TransportControls.speedAction(x,layout.centerX(ControlLayout.SPEED,getWidth(),getHeight()),layout.halfW(ControlLayout.SPEED,getWidth(),getHeight()));
+        }
+
         private void arrow(Canvas c,String text,float x,float y,float size,int bit,int[] palette){
             p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextSize(size);p.setTextAlign(Paint.Align.CENTER);
             p.setColor(controlColor((currentMask&bit)!=0?palette[5]:palette[4]));
@@ -418,27 +519,46 @@ public final class PlayerControls extends FrameLayout {
 
         private boolean playTouch(MotionEvent e){
             int action=e.getActionMasked(),index=e.getActionIndex(),fired=-1;
-            if(action==MotionEvent.ACTION_CANCEL){pointers.clear();quickPointers.clear();publishMask(0);return true;}
-            if(action==MotionEvent.ACTION_DOWN){pointers.clear();quickPointers.clear();}
+            if(action==MotionEvent.ACTION_CANCEL){clearInput();return true;}
+            if(action==MotionEvent.ACTION_DOWN){clearInput();}
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
-                int pick=layout.find(e.getX(index),e.getY(index),getWidth(),getHeight());
-                if(pick>=ControlLayout.GAME_COUNT)quickPointers.put(e.getPointerId(index),pick);
+                int id=e.getPointerId(index),pick=layout.find(e.getX(index),e.getY(index),getWidth(),getHeight());
+                if(pick>=ControlLayout.GAME_COUNT){
+                    quickPointers.put(id,pick);
+                    if(pick==ControlLayout.SPEED)speedPointers.put(id,speedPart(e.getX(index)));
+                    if(pick==ControlLayout.REWIND&&rewindPointer<0){
+                        rewindPointer=id;holdStarted=false;postDelayed(holdRewind,TransportControls.HOLD_MS);
+                    }
+                }
+            }
+            if(action==MotionEvent.ACTION_MOVE&&rewindPointer>=0){
+                int pi=e.findPointerIndex(rewindPointer);
+                if(pi<0||layout.find(e.getX(pi),e.getY(pi),getWidth(),getHeight())!=ControlLayout.REWIND)cancelRewindGesture();
             }
             boolean up=action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP;
             if(up){
                 int id=e.getPointerId(index),start=quickPointers.get(id,-1);
-                if(start>=0&&layout.find(e.getX(index),e.getY(index),getWidth(),getHeight())==start)fired=start;
-                pointers.delete(id);quickPointers.delete(id);
+                boolean same=start>=0&&layout.find(e.getX(index),e.getY(index),getWidth(),getHeight())==start;
+                if(start==ControlLayout.REWIND){
+                    if(id==rewindPointer){
+                        boolean held=holdStarted;cancelRewindGesture();
+                        if(same&&!held)fired=ControlLayout.REWIND;
+                    }
+                }else if(start==ControlLayout.SPEED){
+                    int part=speedPart(e.getX(index));
+                    if(same&&speedPointers.get(id,-1)==part)fired=part;
+                }else if(same)fired=start;
+                pointers.delete(id);quickPointers.delete(id);speedPointers.delete(id);
             }
             for(int i=0;i<e.getPointerCount();i++){
                 if(up&&i==index)continue;
                 int id=e.getPointerId(i);
-                if(quickPointers.get(id,-1)<0)pointers.put(id,layout.inputAt(e.getX(i),e.getY(i),getWidth(),getHeight()));
+                if(!rewinding&&quickPointers.get(id,-1)<0)pointers.put(id,layout.inputAt(e.getX(i),e.getY(i),getWidth(),getHeight()));
             }
             int out=0;for(int i=0;i<pointers.size();i++)out|=pointers.valueAt(i);
-            if(action==MotionEvent.ACTION_UP){pointers.clear();quickPointers.clear();out=0;}
-            publishMask(out);
-            if(fired>=0&&quickAction!=null){clearInput();quickAction.accept(fired);}
+            if(action==MotionEvent.ACTION_UP){pointers.clear();quickPointers.clear();speedPointers.clear();out=0;}
+            publishMask(rewinding?0:out);
+            if(fired>=0&&quickAction!=null&&!rewinding){clearInput();quickAction.accept(fired);}
             return true;
         }
         private float quantize(float p,float total){return snap?Math.round(p/total*20f)*total/20f:p;}

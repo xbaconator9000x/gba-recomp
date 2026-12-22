@@ -125,3 +125,44 @@ Pure Java geometry/input coverage is expanded to 752 assertions, including
 classic layouts at the reported 2048 × 945 viewport and seven additional sizes.
 Android compilation and signed-package checks are verified; the new shell has
 not yet been played on Wade’s physical device.
+
+
+## 0.4.5 preview: live speed, rewind and colour collection
+
+The movable SPEED shortcut is now a three-part live strip: −, current speed,
+and +. Tap the middle to switch 1×/2× or return from faster rates to 1×; the
+outer buttons step through 1×, 2×, 3×, 4× and unlimited. Playback audio is muted
+above normal speed as before. No speed dialog is required.
+
+Tap the REWIND strip to enable recording (if disabled) or go back up to three
+seconds of guest time. Hold it to repeatedly restore one-second batches,
+display the restored LCD immediately, and release to resume. The strip shows
+the retained history (approximate guest time); no real-time smoothness or
+capture depth is guaranteed on every ROM. Rewind is off by default and its
+existing bounded history/storage rules still apply. The full timing menu
+remains available from MENU. The strips can be dragged, resized or hidden
+with the existing layout editor, and opacity is respected.
+
+Nineteen classic colour choices plus the original four skins give 23 choices,
+including ivory, silver, black, cobalt, red, orange, pink, green, teal, lime,
+and translucent-inspired green/rose/smoke/glacier/violet. Two original themed
+palettes use yellow/red and purple/plum. No handheld branding or source art
+is included. Choose shell, button and accent colours independently by RGB sliders or
+hex under Skins and control layout. The swatch previews the entered colour,
+and each orientation stores its own overrides; resetting one part leaves
+the other two alone. Previous positions and appearance preferences are
+retained. Standard previous strip widths expand slightly; custom sizes remain.
+
+Host regression checks cover transport routing, palette input, layout bounds,
+snapshot LCD equivalence without advancing guest code, and cartridge-save
+preservation. The synthetic Android instrumentation uses the actual movable
+strip touch events; it never redistributes or loads a commercial cartridge.
+
+The synthetic Android emulator test passed (direct speed plus/toggle, rewind
+hold/release, exact restored LCD, Flash and state-save preservation) on a
+pre-final 0.4.5 candidate. Its screen capture also exhibited a system UI
+unresponsive prompt and a D-pad rendering artifact in the software GPU.
+The 0.4.6 corrective preview renders the D-pad cross exclusively with
+axis-aligned rectangles and lines, avoiding complex GPU path tessellation,
+and improves strip labels and RGB sliders. The native runtime changes are
+identical to the tested 0.4.5 candidate. No commercial ROM or user save was used.

@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private static native int nativeRewindEnable(int enable);
     private static native int nativeRewindAvailable();
     private static native int nativeRewind(int samples);
+    private static native int nativeRewindFrame(int samples,int[] pixels);
     private static final int OPEN_ROM = 11, IMPORT_SAVE=12, EXPORT_SAVE=13, EXPORT_SCREEN=14, MAX_ROM = 32*1024*1024;
     private final ExecutorService player = Executors.newSingleThreadExecutor();
     private final AtomicInteger touch = new AtomicInteger(), pad = new AtomicInteger(), analog = new AtomicInteger();
@@ -66,6 +67,9 @@ public final class MainActivity extends Activity {
     private volatile boolean muted;
     private boolean immersive;
     private volatile boolean rewindEnabled;
+    private int rewindSamples, rewindEpoch;
+    private boolean rewinding;
+    private final android.os.Handler transportHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private byte[] pendingScreen;
     private float deadzone=.25f;
     private boolean busy, menuOpen, paused;
@@ -103,16 +107,62 @@ public final class MainActivity extends Activity {
         screen=new Screen();
         controls=new PlayerControls(this,screen,touch::set,this::quickAction);
         root.addView(controls,new LinearLayout.LayoutParams(-1,0,1));
+        refreshTransport();
+    }
+    private void refreshTransport(){
+        if(controls!=null)controls.setTransportState(speed,rewindEnabled,rewindSamples,rewinding);
     }
     private void quickAction(int id){
-        if(busy||menuOpen)return;
+        if(id==TransportControls.REWIND_HOLD_END){endInlineRewind();return;}
+        if(busy||menuOpen||rewinding)return;
         switch(id){
             case ControlLayout.MENU:showMenu();break;
             case ControlLayout.SAVE:showSlots(true);break;
             case ControlLayout.LOAD:showSlots(false);break;
-            case ControlLayout.SPEED:stopLoop();showSpeed();break;
-            case ControlLayout.REWIND:showRewind();break;
+            case TransportControls.SPEED_SLOWER:
+            case TransportControls.SPEED_TOGGLE:
+            case TransportControls.SPEED_FASTER:
+                int next=TransportControls.nextSpeed(speed,id);
+                if(next!=speed){stopLoop();speed=next;settings.edit().putInt("speed",speed).apply();refreshTransport();startLoop();}
+                break;
+            case ControlLayout.REWIND:
+                if(!loaded){report("Open a ROM to use rewind");break;}
+                stopLoop();
+                if(!rewindEnabled)changeRewind(true);else performRewind(TransportControls.TAP_SAMPLES);
+                break;
+            case TransportControls.REWIND_HOLD_START:beginInlineRewind();break;
         }
+    }
+    private void beginInlineRewind(){
+        if(!loaded){report("Open a ROM to use rewind");return;}
+        if(!rewindEnabled){stopLoop();changeRewind(true);return;}
+        // Suspend emulation without cancelling the finger that started rewind.
+        running=false;playbackGeneration=++uiGeneration;
+        touch.set(0);pad.set(0);analog.set(0);heldKeys.clear();controls.clearGameInput();
+        rewinding=true;int epoch=++rewindEpoch;refreshTransport();holdRewindStep(epoch);
+    }
+    private void endInlineRewind(){
+        if(!rewinding)return;
+        rewinding=false;rewindEpoch++;transportHandler.removeCallbacksAndMessages(null);refreshTransport();startLoop();
+    }
+    private void holdRewindStep(int epoch){
+        if(!rewinding||epoch!=rewindEpoch||busy||destroyed)return;
+        busy=true;
+        player.execute(()->{
+            int restored=0,remaining=0;String error=null;int[] pixels=new int[240*160];
+            try{restored=nativeRewindFrame(TransportControls.HOLD_SAMPLES,pixels);remaining=nativeRewindAvailable();}
+            catch(Exception e){error=e.getMessage();}
+            final int count=restored,left=remaining;final String failure=error;
+            runOnUiThread(()->{
+                if(destroyed)return;busy=false;rewindSamples=left;
+                if(count>0)screen.update(pixels);
+                if(failure!=null){report("Rewind failed: "+failure);endInlineRewind();startLoop();}
+                else if(count==0){endInlineRewind();startLoop();}
+                else if(rewinding&&epoch==rewindEpoch)transportHandler.postDelayed(()->holdRewindStep(epoch),TransportControls.REPEAT_MS);
+                else startLoop();
+                refreshTransport();
+            });
+        });
     }
     private void report(String message){
         status.setText(message);
@@ -120,6 +170,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(controls!=null&&controls.isEditing()){controls.finishEditing();return;}
+        if(rewinding){controls.clearInput();return;}
         if(loaded&&!menuOpen&&!busy){showMenu();return;}
         super.onBackPressed();
     }
@@ -253,18 +304,23 @@ public final class MainActivity extends Activity {
         busy=true;menuOpen=false;
         player.execute(()->{String message;try{nativeRewindEnable(enabled?1:0);rewindEnabled=enabled;settings.edit().putBoolean("rewind",enabled).apply();message=enabled?"Rewind enabled; recording history":"Rewind disabled";}
         catch(Exception e){message="Rewind unavailable: "+e.getMessage();}
-        final String result=message;runOnUiThread(()->{busy=false;report(result);startLoop();});});
+        final String result=message;runOnUiThread(()->{busy=false;rewindSamples=0;refreshTransport();report(result);startLoop();});});
     }
     private void performRewind(int samples){
         busy=true;menuOpen=false;
-        player.execute(()->{String message;try{int n=nativeRewind(samples);message=n==0?"No rewind history yet":"Rewound approximately "+(n/2.0)+" s";}catch(Exception e){message="Rewind failed: "+e.getMessage();}
-        final String result=message;runOnUiThread(()->{busy=false;paused=false;report(result);startLoop();});});
+        player.execute(()->{
+            int restored=0,remaining=0;String message;int[] pixels=new int[240*160];
+            try{restored=nativeRewindFrame(samples,pixels);remaining=nativeRewindAvailable();message=restored==0?"No rewind history yet":"Rewound approximately "+(restored/2.0)+" s";}
+            catch(Exception e){message="Rewind failed: "+e.getMessage();}
+            final String result=message;final int count=restored,left=remaining;
+            runOnUiThread(()->{if(destroyed)return;busy=false;rewindSamples=left;if(count>0)screen.update(pixels);paused=false;refreshTransport();report(result);startLoop();});
+        });
     }
     private void showSpeed(){
         menuOpen=true;int[] values={1,2,3,4,0};String[] names={"1× Normal","2×","3×","4×","Unlimited"};
         int selected=0;for(int i=0;i<values.length;i++)if(values[i]==speed)selected=i;
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Playback speed (audio muted above 1×)").setSingleChoiceItems(names,selected,(dialog,which)->{
-            speed=values[which];settings.edit().putInt("speed",speed).apply();dialog.dismiss();menuOpen=false;startLoop();
+            speed=values[which];settings.edit().putInt("speed",speed).apply();refreshTransport();dialog.dismiss();menuOpen=false;startLoop();
         }).setNegativeButton("Cancel",(dialog,which)->{menuOpen=false;startLoop();}).create();
         d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
     }
@@ -411,19 +467,19 @@ public final class MainActivity extends Activity {
                 try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())title=c.getString(0).replaceFirst("(?i)\\.gba$","");}catch(Exception ignored){}
                 final String selectedName=title;
                 loaded=true;
-                runOnUiThread(()->{ if(destroyed)return;busy=false;paused=false;gameName=selectedName;rememberRom(uri,selectedName); status.setText(compiledBlocks>0?"Hybrid • "+compiledBlocks+" translated blocks":"Interpreter fallback • cartridge loaded");open.setEnabled(true);launcher.setVisibility(View.GONE);startLoop(); });
+                runOnUiThread(()->{ if(destroyed)return;busy=false;paused=false;rewindSamples=0;refreshTransport();gameName=selectedName;rememberRom(uri,selectedName); status.setText(compiledBlocks>0?"Hybrid • "+compiledBlocks+" translated blocks":"Interpreter fallback • cartridge loaded");open.setEnabled(true);launcher.setVisibility(View.GONE);startLoop(); });
             } catch(Exception e) {
                 runOnUiThread(()->{ if(destroyed)return;busy=false; report("Could not load: "+e.getMessage());open.setEnabled(true);startLoop(); });
             }
         });
     }
     private void startLoop() {
-        if(!active||!loaded||running||destroyed||busy||menuOpen||paused)return;
+        if(!active||!loaded||running||destroyed||busy||menuOpen||paused||rewinding)return;
         running=true;
         final int generation=++uiGeneration; playbackGeneration=generation;
         player.execute(()->play(generation));
     }
-    private void stopLoop() { running=false;playbackGeneration=++uiGeneration;touch.set(0);pad.set(0);analog.set(0);heldKeys.clear(); if(controls!=null)controls.clearInput(); }
+    private void stopLoop() { rewinding=false;rewindEpoch++;transportHandler.removeCallbacksAndMessages(null);refreshTransport();running=false;playbackGeneration=++uiGeneration;touch.set(0);pad.set(0);analog.set(0);heldKeys.clear(); if(controls!=null)controls.clearInput(); }
     private AudioTrack makeAudio() {
         try {
             int min=AudioTrack.getMinBufferSize(65536,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT);
@@ -449,7 +505,9 @@ public final class MainActivity extends Activity {
                 }
                 long now=System.nanoTime();
                 if(now-lastSave>1_000_000_000L){nativeSave();lastSave=now;
-                    if(compiledBlocks>0){long executed=nativeExecuted();runOnUiThread(()->{if(generation==playbackGeneration)status.setText("Hybrid • "+compiledBlocks+" blocks • "+executed+" native calls");});}
+                    int buffered=rewindEnabled?nativeRewindAvailable():0;
+                    long executed=compiledBlocks>0?nativeExecuted():0;
+                    runOnUiThread(()->{if(generation==playbackGeneration){rewindSamples=buffered;refreshTransport();if(compiledBlocks>0)status.setText("Hybrid • "+compiledBlocks+" blocks • "+executed+" native calls");}});
                 }
                 int rate=speed;
                 if(rate>0){next+=16_742_706L/rate;if(next<now-33_000_000L)next=now;

@@ -28,7 +28,7 @@ final class ControlLayout {
             set(B,.895f,.72f,.159f);set(A,.945f,.53f,.165f);
             set(SELECT,.055f,.27f,.18f);set(START,.945f,.27f,.18f);
             set(MENU,.044f,.94f,.14f);set(SAVE,.116f,.94f,.12f);set(LOAD,.92f,.94f,.16f);
-            set(SPEED,.925f,.38f,.23f);set(REWIND,.075f,.385f,.23f);
+            set(SPEED,.925f,.38f,.26f);set(REWIND,.075f,.385f,.26f);
         }else{
             set(DPAD,.23f,.70f,.38f);set(L,.165f,.49f,.28f);set(R,.835f,.49f,.28f);
             set(B,.70f,.76f,.20f);set(A,.86f,.65f,.20f);
@@ -47,7 +47,7 @@ final class ControlLayout {
             set(L,.08f,.080f,.29f);set(R,.92f,.080f,.29f);
             set(A,.945f,.43f,.165f);set(B,.895f,.58f,.159f);
             set(SELECT,.06f,.69f,.18f);set(START,.10f,.79f,.18f);
-            set(REWIND,.075f,.207f,.19f);set(SPEED,.925f,.207f,.19f);
+            set(REWIND,.075f,.207f,.26f);set(SPEED,.925f,.207f,.26f);
         }
     }
 
@@ -87,7 +87,7 @@ final class ControlLayout {
 
     float halfW(int i, float w, float h) { return compactSize(i,w,h)/2; }
     float halfH(int i, float w, float h) {
-        return halfW(i,w,h) * (i == L || i == R || i == START || i == SELECT ? .46f : i>=MENU ? .56f : 1f);
+        return halfW(i,w,h) * (i == L || i == R || i == START || i == SELECT ? .46f : i==SPEED||i==REWIND ? .34f : i>=MENU ? .56f : 1f);
     }
 
     float centerX(int i,float w,float h) {

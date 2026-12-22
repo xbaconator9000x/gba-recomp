@@ -74,6 +74,33 @@ public final class ControlLayoutTest {
         check(copy.decode(encoded)&&copy.encode().equals(encoded),"classic layout persistence");
     }
 
+    private static void transport(){
+        check(TransportControls.speedAction(10,100,90)==TransportControls.SPEED_SLOWER,"speed left");
+        check(TransportControls.speedAction(100,100,90)==TransportControls.SPEED_TOGGLE,"speed centre");
+        check(TransportControls.speedAction(190,100,90)==TransportControls.SPEED_FASTER,"speed right");
+        int rate=1;for(int expected:new int[]{2,3,4,0,0}){
+            rate=TransportControls.nextSpeed(rate,TransportControls.SPEED_FASTER);check(rate==expected,"speed increase");
+        }
+        for(int expected:new int[]{4,3,2,1,1}){
+            rate=TransportControls.nextSpeed(rate,TransportControls.SPEED_SLOWER);check(rate==expected,"speed decrease");
+        }
+        check(TransportControls.nextSpeed(1,TransportControls.SPEED_TOGGLE)==2,"normal toggle speed");
+        check(TransportControls.nextSpeed(0,TransportControls.SPEED_TOGGLE)==1,"unlimited toggle normal");
+        check(TransportControls.historyLabel(15).equals("7.5s buffered"),"history half seconds");
+        check(TransportControls.speedLabel(0).equals("∞"),"unlimited indicator");
+        check(TransportControls.TAP_SAMPLES==6&&TransportControls.HOLD_SAMPLES==2,"bounded rewind steps");
+        check(SkinColours.NAMES.length==23&&SkinColours.PALETTES.length==23,"complete colours");
+        for(int[] palette:SkinColours.PALETTES){
+            check(palette.length==6,"all colour channels");for(int col:palette)check((col>>>24)==255,"palette alpha opaque");
+        }
+        check(SkinColours.translucent(14)&&SkinColours.translucent(20)&&!SkinColours.translucent(21),"translucent flags");
+        check(SkinColours.parseRgb("#FFDA20")==0xffffda20,"custom shell RGB");
+        check(SkinColours.parseRgb("35AFCC")==0xff35afcc,"custom button RGB");
+        check(SkinColours.parseRgb("ffffff")==0xffffffff,"custom white");
+        check(SkinColours.parseRgb("bad")==-1,"invalid custom input");
+        check(SkinColours.legibleText(0xffffffff)!=SkinColours.legibleText(0xff000000),"adaptive text contrast");
+    }
+
     public static void main(String[] args){
         defaults(true,2048,945);
         defaults(true,2048,820);
@@ -84,6 +111,7 @@ public final class ControlLayoutTest {
         defaults(false,720,1080);
         defaults(false,720,740);
         classic(2048,945);classic(2048,820);classic(1280,720);classic(960,720);classic(800,760);classic(945,2048);classic(720,1080);classic(720,740);
+        transport();
         System.out.println("PASS ControlLayout "+checks+" checks, landscape/portrait, controls, diagonal, persistence and bounds");
     }
 }
