@@ -6,6 +6,7 @@ license.workspace = true
 description = "Static recompiler CLI"
 
 [dependencies]
+serde_json = "1"
 armv4t = { path = "../armv4t" }
 gba-core = { path = "../gba-core" }
 recomp-core = { path = "../recomp-core" }

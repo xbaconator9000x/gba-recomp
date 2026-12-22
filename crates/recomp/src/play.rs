@@ -136,6 +136,9 @@ struct PlayApp {
     sav_seen: Option<u64>,
     record: Option<(std::fs::File, u16)>,
     native: Option<(libloading::Library, BlockTable)>,
+    arcade_alt: Option<crate::arcade::Slot>,
+    arcade_active: bool,
+    arcade_outer_hash: Option<u64>,
 
     // Audio.
     streams: Arc<Mutex<AudioStreams>>,
@@ -198,6 +201,36 @@ struct PlayApp {
 }
 
 impl PlayApp {
+    /// Switch the live machine context inside the existing window. Keep the
+    /// paused cartridge and its save writer associated, never serialise into
+    /// the other cartridge, and consume the host exit chord.
+    fn arcade_switch(&mut self) -> Result<(),String> {
+        let Some(alt)=self.arcade_alt.as_mut() else{return Err("arcade cartridge not loaded".into())};
+        let old_keys=self.machine.bus.keys;
+        self.machine.bus.keys=0x3ff;
+        if self.arcade_active{
+            if Some(crate::arcade::state_hash(&alt.machine))!=self.arcade_outer_hash{return Err("paused Heart & Soul state changed".into())}
+        }else{self.arcade_outer_hash=Some(crate::arcade::state_hash(&self.machine));}
+        if let Some(data)=self.machine.bus.save_data(){let h=fnv64(data);if self.sav_seen!=Some(h){write_sav(&self.sav_path,data).map_err(|e|e.to_string())?;self.sav_seen=Some(h);}}
+        std::mem::swap(&mut self.machine,&mut alt.machine);
+        std::mem::swap(&mut self.native,&mut alt.native);
+        std::mem::swap(&mut self.sav_path,&mut alt.save_path);
+        std::mem::swap(&mut self.sav_seen,&mut alt.saved);
+        self.arcade_active=!self.arcade_active;
+        self.machine.bus.keys=0x3ff;self.suppress|=(!old_keys)&0x3ff;
+        // Discard queued old-game samples and temporal LCD history, not guest state.
+        let had_audio=self.stream.take().is_some();
+        self.streams=Arc::new(Mutex::new(AudioStreams::default()));
+        self.streams.lock().unwrap().enhanced_on=self.av.audio_enhanced;
+        if had_audio{self.stream=start_audio(self.streams.clone());}
+        self.audio_consumed_last=0;self.audio_watch=Instant::now();self.audio_stalls=0;self.audio_retry=None;
+        self.temporal=screen::Temporal::new(240*160,self.response,0,input_config::AvConfig::knob(&self.av.response_keep).unwrap_or_else(||screen::blend::default_rho(self.screen_kind)));
+        self.temporal.push(&self.machine.bus.framebuffer,&self.lut);
+        self.title=if self.arcade_active{"Heart & Soul • NES: Legacy of Goku (L+R+Start+Select to return)".into()}else{"Heart & Soul".into()};
+        if let Some(w)=self.window.as_ref(){w.set_title(&self.title);}
+        eprintln!("ARCADE_PLAY switched inside={} frame={}",self.arcade_active,self.machine.bus.frames);
+        Ok(())
+    }
     /// Present `self.rgba` at the window's current size: the GPU grid/scaling
     /// pass when available, otherwise the software letterbox blit (still fully
     /// color-corrected, no grid). Cloning the `Arc` avoids borrowing
@@ -453,6 +486,10 @@ impl PlayApp {
         }
 
         self.handoff_audio();
+        if !self.arcade_active&&self.machine.bus.arcade_request{
+            self.machine.bus.arcade_request=false;
+            if let Err(e)=self.arcade_switch(){self.error=Some(e);}
+        }
     }
 
     /// Hand this frame's audio taps to the consumer rings, refresh the routing
@@ -715,6 +752,11 @@ impl ApplicationHandler for PlayApp {
         // still held over from a menu interaction to read as released.
         self.suppress &= !keys;
         keys |= self.suppress;
+        if self.arcade_active&&!self.paused&&crate::arcade::is_exit(keys){
+            self.suppress|=(!keys)&0x3ff;self.machine.bus.keys=keys;
+            if let Err(e)=self.arcade_switch(){self.error=Some(e);event_loop.exit();}
+            return;
+        }
 
         // The open control (Escape, or the pad's guide button) toggles the
         // pause overlay. With the menu disabled (a package pin), its rising
@@ -856,6 +898,7 @@ impl ApplicationHandler for PlayApp {
             }
             ran += 1;
             self.run_one_frame();
+            if self.error.is_some(){event_loop.exit();return;}
         }
 
         // Once both rings first reach target, the buffer has primed: discard
@@ -911,6 +954,7 @@ impl ApplicationHandler for PlayApp {
                 }
             }
         }
+        if let Some(alt)=&self.arcade_alt{if let Some(data)=alt.machine.bus.save_data(){if let Err(e)=write_sav(&alt.save_path,data){self.error=Some(e.to_string());return;}}}
         print_fallback_census();
         if FALLBACK_COLLECT.load(Ordering::Relaxed) {
             if let Err(e) = record_labels(
@@ -930,6 +974,7 @@ impl ApplicationHandler for PlayApp {
 pub fn cmd_play(args: &[String]) -> Result<(), String> {
     let mut rom_path = None;
     let mut interp_only = false;
+    let mut arcade_rom:Option<String>=None;
     // Machine-readable lifecycle lines on stdout for a supervising frontend
     // (the launcher): `STATUS building <pct>` / `STATUS playing`.
     let mut status = false;
@@ -943,6 +988,7 @@ pub fn cmd_play(args: &[String]) -> Result<(), String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--interp" => interp_only = true,
+            "--arcade-rom" => arcade_rom=Some(it.next().ok_or("--arcade-rom needs a local cartridge path")?.to_string()),
             "--status" => status = true,
             "--stats" => show_stats = true,
             "--record-labels" => FALLBACK_COLLECT.store(true, Ordering::Relaxed),
@@ -1068,6 +1114,10 @@ Place your own dump as gba_bios.bin next to the executable:\n  {}",
                 None
             }
         }
+    } else if arcade_rom.is_some(){
+        if interp_only{return Err("arcade test requires native tables".into())}
+        let stem=Path::new(&rom_path).file_stem().and_then(|s|s.to_str()).ok_or("ROM stem")?;
+        Some(load_native(Path::new(&format!("out/{stem}.{}",crate::LIB_EXT)))?)
     } else if interp_only {
         None
     } else {
@@ -1084,6 +1134,20 @@ Place your own dump as gba_bios.bin next to the executable:\n  {}",
     if let Ok(sav) = std::fs::read(&sav_path) {
         machine.bus.load_save_data(&sav);
         eprintln!("loaded {sav_path}");
+    }
+
+    let mut arcade_alt=None;
+    if let Some(path)=arcade_rom.as_ref(){
+        if manifest.is_some()||!crate::arcade::outer_allowed(&machine){return Err("arcade requires the pinned locally patched H&S ROM".into())}
+        if std::env::var_os("RECOMP_RECORD_INPUT").is_some(){return Err("use arcade replay command for dual-cartridge recording".into())}
+        let mut alt=crate::arcade::load_child(path,bios.as_deref())?;
+        if alt.save_path==sav_path{return Err("arcade and outer save paths must differ".into())}
+        alt.saved=alt.machine.bus.save_data().map(fnv64);
+        alt.machine.bus.tap_channels=true;
+        let _=arm_audio_hle(&mut alt.machine,None);
+        machine.bus.arcade_enabled=true;
+        arcade_alt=Some(alt);
+        eprintln!("Arcade cartridge loaded. Interact with bedroom NES; L+R+Start+Select to return.");
     }
 
     // Triage (RECOMP_RECORD_INPUT=<path>): record this session's input as a
@@ -1214,6 +1278,9 @@ Place your own dump as gba_bios.bin next to the executable:\n  {}",
         sav_seen,
         record,
         native,
+        arcade_alt,
+        arcade_active:false,
+        arcade_outer_hash:None,
         streams,
         stream,
         icfg,

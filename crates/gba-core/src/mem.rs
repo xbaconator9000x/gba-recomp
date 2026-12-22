@@ -113,6 +113,9 @@ enum VPhase {
 }
 
 pub struct MemMap {
+    pub xgba_probe: Option<crate::xgba_probe::XgbaProbe>,
+    pub arcade_enabled: bool,
+    pub arcade_request: bool,
     pub bios: Vec<u8>,
     pub ewram: Vec<u8>,
     pub iwram: Vec<u8>,
@@ -253,6 +256,9 @@ impl MemMap {
             None
         };
         MemMap {
+            xgba_probe: None,
+            arcade_enabled: false,
+            arcade_request: false,
             bios: vec![0; 0x4000],
             ewram: vec![0; 0x4_0000],
             iwram: vec![0; 0x8000],
@@ -1304,6 +1310,7 @@ impl Bus for MemMap {
     }
 
     fn read32(&mut self, addr: u32) -> u32 {
+        if let Some(value)=self.xgba_probe.as_ref().and_then(|x|x.read(addr)){return value;}
         match addr >> 24 {
             0x00 => {
                 if addr < 0x4000 {
@@ -1415,6 +1422,27 @@ impl Bus for MemMap {
     }
 
     fn write32(&mut self, addr: u32, value: u32) {
+        // Cartridge arcade launch is opt-in and only the exact guest command triggers it.
+        if self.arcade_enabled && addr==0x04ff8040 {
+            if value==0x4e455321 { self.arcade_request=true; }
+            return;
+        }
+        if self.xgba_probe.is_some() && (crate::xgba_probe::BASE..crate::xgba_probe::BASE+32).contains(&addr) && addr&3==0 {
+            let mut x=self.xgba_probe.take().unwrap();
+            match addr-crate::xgba_probe::BASE {
+                8=>x.id=value,12=>x.dst=value,16=>x.cap=value,
+                20=>{
+                    let busy=crate::xgba_probe::XgbaProbe::range(x.dst,x.cap) && self.dma.iter().enumerate().any(|(i,d)| {
+                        if !d.enabled(){return false}
+                        let count=if d.count==0{if i==3{65536}else{16384}}else{d.count as u32};
+                        crate::xgba_probe::dma_alias(d.src,count,d.control,x.dst,x.cap)||crate::xgba_probe::dma_alias(d.cur_src,count,d.control,x.dst,x.cap)
+                    });
+                    x.command(value,&mut self.ewram,busy);
+                }
+                _=>{}
+            }
+            self.xgba_probe=Some(x);return;
+        }
         let a = addr & !1;
         match a >> 24 {
             0x02 => {
@@ -1534,6 +1562,22 @@ impl Bus for MemMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcade_command_is_opt_in_and_requires_exact_word() {
+        let mut m=MemMap::new(vec![]);
+        m.write32(0x04ff8040,0x4e455321);
+        assert!(!m.arcade_request);
+        m.arcade_enabled=true;
+        m.write16(0x04ff8040,0x5321);
+        assert!(!m.arcade_request);
+        m.write32(0x04ff8040,0);
+        assert!(!m.arcade_request);
+        m.write32(0x04ff8044,0x4e455321);
+        assert!(!m.arcade_request);
+        m.write32(0x04ff8040,0x4e455321);
+        assert!(m.arcade_request);
+    }
 
     #[test]
     fn bios_region_reads_return_protection_value() {

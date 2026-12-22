@@ -1,0 +1,149 @@
+{
+  "0": {
+    "rows": [
+      {
+        "trial": 1,
+        "wall_ms": 3732.205,
+        "fps": 174.15977954051291,
+        "peak_rss_kib": 200284,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4"
+      },
+      {
+        "trial": 2,
+        "wall_ms": 1880.637,
+        "fps": 345.6275719344031,
+        "peak_rss_kib": 200452,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4"
+      },
+      {
+        "trial": 3,
+        "wall_ms": 1850.228,
+        "fps": 351.3080550072748,
+        "peak_rss_kib": 200492,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4"
+      }
+    ],
+    "median_fps": 345.6275719344031,
+    "ms_per_frame": 2.8932876923076924,
+    "unique_colors": 79,
+    "output_dimensions": [
+      240,
+      160
+    ]
+  },
+  "2": {
+    "rows": [
+      {
+        "trial": 1,
+        "wall_ms": 4871.05,
+        "fps": 133.44145512774452,
+        "peak_rss_kib": 200144,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 2651.202,
+        "bg_texels": 203259728.0,
+        "obj_texels": 1231750.0,
+        "native_bg": 0.0,
+        "native_obj": 332800.0
+      },
+      {
+        "trial": 2,
+        "wall_ms": 4667.72,
+        "fps": 139.2542826047835,
+        "peak_rss_kib": 200136,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 2586.008,
+        "bg_texels": 203259728.0,
+        "obj_texels": 1231750.0,
+        "native_bg": 0.0,
+        "native_obj": 332800.0
+      },
+      {
+        "trial": 3,
+        "wall_ms": 4348.247,
+        "fps": 149.48552830600468,
+        "peak_rss_kib": 200148,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 2413.79,
+        "bg_texels": 203259728.0,
+        "obj_texels": 1231750.0,
+        "native_bg": 0.0,
+        "native_obj": 332800.0
+      }
+    ],
+    "median_fps": 139.2542826047835,
+    "ms_per_frame": 7.181107692307692,
+    "unique_colors": 2230,
+    "output_dimensions": [
+      480,
+      320
+    ]
+  },
+  "4": {
+    "rows": [
+      {
+        "trial": 1,
+        "wall_ms": 13382.954,
+        "fps": 48.56924711838657,
+        "peak_rss_kib": 200252,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 10967.672,
+        "bg_texels": 812995090.0,
+        "obj_texels": 4795542.0,
+        "native_bg": 0.0,
+        "native_obj": 1331200.0
+      },
+      {
+        "trial": 2,
+        "wall_ms": 12801.093,
+        "fps": 50.776914127567075,
+        "peak_rss_kib": 200492,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 10537.647,
+        "bg_texels": 812995090.0,
+        "obj_texels": 4795542.0,
+        "native_bg": 0.0,
+        "native_obj": 1331200.0
+      },
+      {
+        "trial": 3,
+        "wall_ms": 12139.829,
+        "fps": 53.54276407023526,
+        "peak_rss_kib": 200016,
+        "frame_hash": "d8e3d98b6743a9c1",
+        "frame_sha256": "4b475bbba3f89398a1cff0264f144f8c885b5c3328d092561a6e2e8384bcb2b4",
+        "rendered": 650.0,
+        "fallback": 0.0,
+        "render_ms": 9996.043,
+        "bg_texels": 812995090.0,
+        "obj_texels": 4795542.0,
+        "native_bg": 0.0,
+        "native_obj": 1331200.0
+      }
+    ],
+    "median_fps": 50.776914127567075,
+    "ms_per_frame": 19.69398923076923,
+    "unique_colors": 3065,
+    "output_dimensions": [
+      960,
+      640
+    ]
+  }
+}

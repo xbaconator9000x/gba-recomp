@@ -4,6 +4,9 @@
 //!   dis <rom> [--addr HEX] [--count N] [--thumb]   disassemble from an address
 //!   entry-scan <dir>                               decode every ROM's entry point
 
+mod xgba_manifest_probe;
+mod hd_bench;
+mod arcade;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
         Some("mp2k-scan") => cmd_mp2k_scan(&args[1..]),
         Some("engine-scan") => cmd_engine_scan(&args[1..]),
         Some("runc") => cmd_runc(&args[1..]),
+        Some("arcade") => arcade::run(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
         Some("labels") => cmd_labels(&args[1..]),
         // A packaged binary (manifest beside the executable) plays its
@@ -2668,6 +2672,15 @@ fn cmd_runc(args: &[String]) -> Result<(), String> {
     println!("loaded {} translated blocks", table.len);
 
     let mut m = make_machine(rom, bios.as_deref());
+    if let Some(path)=std::env::var_os("RECOMP_XGBA_MANIFEST") {
+        m.bus.xgba_probe=Some(xgba_manifest_probe::load(Path::new(&path),&m.bus.rom)?);
+    }
+
+    if let Some(path) = std::env::var_os("RECOMP_TEST_SAV_IN") {
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
+        m.bus.load_save_data(&data);
+    }
+
     // RECOMP_MP2K=1: arm the HLE shadow under native dispatch — the
     // hook-at-block-boundary path play uses, validated headless here.
     if std::env::var_os("RECOMP_MP2K").is_some() {
@@ -2685,8 +2698,13 @@ fn cmd_runc(args: &[String]) -> Result<(), String> {
         .ok()
         .and_then(|v| v.parse().ok());
     let mut cost: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    let bench_from=std::env::var("RECOMP_BENCH_FROM").ok().and_then(|s|s.parse::<u64>().ok()).unwrap_or(frames);
+    let hd_scale=std::env::var("RECOMP_HD_SCALE").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
+    let mut hd=if hd_scale!=0{Some(hd_bench::Hd::load(hd_scale,Path::new(&std::env::var("RECOMP_HD_ASSETS").unwrap_or(".".into())))?)}else{None};
+    let mut bench_at=None;
     while m.bus.frames < frames {
         let before = m.bus.frames;
+        if before==bench_from{bench_at=Some(std::time::Instant::now());}
         if let Some(s) = &input {
             m.bus.keys = s.keys_at(before);
         }
@@ -2732,7 +2750,20 @@ fn cmd_runc(args: &[String]) -> Result<(), String> {
         if m.bus.frames == before {
             return Err("step guard exceeded".into());
         }
+        if before>=bench_from{
+            if before%60==0{
+                let ptr=u32::from_le_bytes(m.bus.iwram[0x5234..0x5238].try_into().unwrap());
+                if (0x02000000..=0x0203fffc).contains(&ptr){
+                    let o=(ptr-0x02000000)as usize;
+                    eprintln!("BENCH_POS {} {},{} layout={}",before,i16::from_le_bytes(m.bus.ewram[o..o+2].try_into().unwrap()),i16::from_le_bytes(m.bus.ewram[o+2..o+4].try_into().unwrap()),u16::from_le_bytes(m.bus.ewram[0x2476..0x2478].try_into().unwrap()));
+                }
+            }
+            if let Some(h)=hd.as_mut(){h.step(&m.bus,before);}
+        }
     }
+    if let Some(t)=bench_at{eprintln!("BENCH frames={} wall_ms={:.3}",frames-bench_from,t.elapsed().as_secs_f64()*1000.);}
+    if let Some(h)=hd{h.report();if let Ok(p)=std::env::var("RECOMP_HD_OUT"){h.write(Path::new(&p))?;}}
+    if let Ok(p)=std::env::var("RECOMP_PPU_CAPTURE"){let path=std::path::PathBuf::from(p);std::fs::create_dir_all(&path).map_err(|e|e.to_string())?;for (n,b) in [("io",&m.bus.io),("vram",&m.bus.vram),("palette",&m.bus.palette),("oam",&m.bus.oam)]{std::fs::write(path.join(n),b).map_err(|e|e.to_string())?;}eprintln!("MAP_LAYOUT {}",u16::from_le_bytes(m.bus.ewram[0x2476..0x2478].try_into().unwrap()));}
     if !cost.is_empty() {
         let mut v: Vec<(u32, u64)> = cost.into_iter().collect();
         v.sort_by_key(|&(_, c)| std::cmp::Reverse(c));
@@ -2824,6 +2855,11 @@ fn cmd_runc(args: &[String]) -> Result<(), String> {
     if FALLBACK_COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
         record_labels(m.bus.rom.len(), &rom_sha256(&m.bus.rom))?;
     }
+    if let Some(path) = std::env::var_os("RECOMP_TEST_SAV_OUT") {
+        let data = m.bus.save_data().ok_or("no cartridge backup data")?;
+        std::fs::write(path, data).map_err(|e| e.to_string())?;
+    }
+    if let Some(x)=m.bus.xgba_probe.as_ref(){eprintln!("XGBA total success={} failed={}",x.success,x.failed);}
     dump_frame(&m, out)?;
     Ok(())
 }

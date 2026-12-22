@@ -1,5 +1,7 @@
 # GBA-Recomp
 
+> **Experimental fork branch:** [ROM hack compatibility, external resources, HD asset and in-game cartridge tests](docs/experiments/README.md). The original project documentation follows below.
+
 A rust based, static recompiling toolkit and runtime for the GBA. Translates cartridge ROM images ahead of time into native executables. The runtime library provides the hardware model (PPU, APU, DMA/timers/IRQ, saves, input, RTC). The launcher lets you pick a BIOS and game, and play.
 
 ## Author's Notes

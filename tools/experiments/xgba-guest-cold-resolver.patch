@@ -1,0 +1,16 @@
+--- a/tools/xgba_new_campaign_fixture.py
++++ b/tools/xgba_new_campaign_fixture.py
+@@ -141,7 +141,12 @@
+         base='     "tre.warehouse.primary.00","tre.warehouse.secondary.00",504u,91u},'
+     else:
+         desc.append('    {0}, /* Warehouse remains reserved when not built. */')
+-    joins=[]
++    # All four legacy landing shells exist in the campaign-map-art build,
++    # and their resource slots precede the optional newer donor slots.
++    # Re-authenticate them during cold Continue as well as normal warps.
++    joins=[f'    if (group==MAP_GROUP({mid}) && number==MAP_NUM({mid})) return {world}u;'
++           for mid,world in (("MAP_XGBA_ROCKET_CAMP",1),("MAP_XGBA_GOLDENROD",2),
++                             ("MAP_XGBA_PALLET",3),("MAP_XGBA_NEW_BARK",4))]
+     for role,(name,mid,lid,w,h,world) in ROOMS.items():
+         use=unbound if role=="shadowbase" else monomyth
+         if use:

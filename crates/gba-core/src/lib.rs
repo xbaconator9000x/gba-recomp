@@ -21,6 +21,7 @@ pub mod hle;
 pub mod hostclock;
 pub mod machine;
 pub mod mem;
+pub mod xgba_probe;
 pub mod mp2k;
 pub mod ppu;
 pub mod rdrv;

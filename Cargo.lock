@@ -3225,6 +3225,7 @@ dependencies = [
  "menu",
  "recomp-core",
  "screen",
+ "serde_json",
  "sha2",
  "softbuffer",
  "toml",
