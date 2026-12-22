@@ -9,7 +9,7 @@ use armv4t::{
 };
 
 use crate::bus::Bus;
-use crate::cpu::{Cpu, Exception, FLAG_C, FLAG_N, FLAG_T, FLAG_V, FLAG_Z};
+use crate::cpu::{Cpu, Exception, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
 
 /// Fetch, decode, and execute one instruction. Returns the decoded
 /// instruction (callers use it for tracing and loop detection).
@@ -666,9 +666,10 @@ fn exec_block<B: Bus>(
             let value = if r == PC {
                 instr.pc_value().wrapping_add(4) // STM stores PC+12
             } else if r == rn {
-                // Storing the base: old value if rn is the first register
-                // in the list, written-back value otherwise.
-                if r == lowest {
+                // Storing the base: without writeback rn never changes, so
+                // the old value. With writeback, old value if rn is the
+                // first register in the list, written-back value otherwise.
+                if r == lowest || !writeback {
                     base
                 } else {
                     wb_val
@@ -708,9 +709,12 @@ fn exec_msr(cpu: &mut Cpu, spsr: bool, fields: u8, value: u32) {
         if cpu.mode() == crate::cpu::Mode::User {
             mask &= 0xFF00_0000; // user mode cannot touch control bits
         }
-        // The T bit cannot be changed by MSR on ARM7TDMI (unpredictable);
-        // preserve it so a buggy game write doesn't desync the decoder.
-        let mask = mask & !FLAG_T;
+        // MSR writes the T bit like any other control bit, and the CPU
+        // switches state: the next fetch is regs[15] in the new state (as
+        // mGBA models it). Games rely on this: Pokémon Pinball Ruby &
+        // Sapphire's code unpacker ends with `msr cpsr_fc` (T set) and a
+        // Thumb `bx r0` into the unpacked code; masking T kept it in ARM
+        // state and the game stayed on a black screen.
         let new = (cpu.cpsr & !mask) | (value & mask);
         cpu.set_cpsr(new);
     }
@@ -837,6 +841,39 @@ mod tests {
     }
 
     #[test]
+    fn stm_without_writeback_stores_unchanged_base() {
+        // mov r1, #0x100; stm<mode> r1, {r0, r1}: rn is in the list but not
+        // the lowest register, and W = 0, so its slot gets the base itself.
+        for (stm, slot) in [
+            (0xE881_0003, 0x104), // stmia
+            (0xE981_0003, 0x108), // stmib
+            (0xE801_0003, 0x100), // stmda
+            (0xE901_0003, 0xFC),  // stmdb
+        ] {
+            let (cpu, mut bus) = run_arm(&[0xE3A0_1C01, stm]);
+            assert_eq!(bus.read32(slot), 0x100, "{stm:08x}");
+            assert_eq!(cpu.regs[1], 0x100, "{stm:08x}"); // no writeback
+        }
+        // mov r0, #0x100; stmia r0, {r0, r1}: rn lowest, also the base.
+        let (cpu, mut bus) = run_arm(&[0xE3A0_0C01, 0xE880_0003]);
+        assert_eq!(bus.read32(0x100), 0x100);
+        assert_eq!(cpu.regs[0], 0x100);
+    }
+
+    #[test]
+    fn stm_writeback_stores_new_base_when_not_first_in_list() {
+        // mov r1, #0x100; stmia r1!, {r0, r1} / stmdb r1!, {r0, r1}. The ARM
+        // ARM leaves this form UNPREDICTABLE; NanoBoyAdvance stores the
+        // written-back value, which is what this keeps.
+        let (cpu, mut bus) = run_arm(&[0xE3A0_1C01, 0xE8A1_0003]);
+        assert_eq!(bus.read32(0x104), 0x108);
+        assert_eq!(cpu.regs[1], 0x108);
+        let (cpu, mut bus) = run_arm(&[0xE3A0_1C01, 0xE921_0003]);
+        assert_eq!(bus.read32(0xFC), 0xF8);
+        assert_eq!(cpu.regs[1], 0xF8);
+    }
+
+    #[test]
     fn swi_enters_svc_with_banked_lr() {
         let (cpu, _) = run_arm(&[0xEF00_0000]); // swi 0
         assert_eq!(cpu.mode(), crate::cpu::Mode::Svc);
@@ -905,5 +942,19 @@ mod tests {
         ]);
         assert_eq!(cpu.regs[13], 0x8000); // back to system sp
         assert_eq!(cpu.mode(), crate::cpu::Mode::Sys);
+    }
+
+    #[test]
+    fn msr_t_bit_switches_to_thumb() {
+        // mov r0, #0x3F (System|T); msr cpsr_c, r0
+        let (mut cpu, mut bus) = run_arm(&[0xE3A0_003F, 0xE121_F000]);
+        assert!(cpu.thumb());
+        assert_eq!(cpu.mode(), crate::cpu::Mode::Sys);
+        assert_eq!(cpu.regs[15], 8);
+        // First instruction after MSR must be fetched as Thumb.
+        bus.ram[8..10].copy_from_slice(&0x215Au16.to_le_bytes()); // movs r1, #0x5a
+        step(&mut cpu, &mut bus);
+        assert_eq!(cpu.regs[1], 0x5a);
+        assert_eq!(cpu.regs[15], 10);
     }
 }
