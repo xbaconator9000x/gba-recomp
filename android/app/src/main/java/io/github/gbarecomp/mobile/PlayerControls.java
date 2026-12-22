@@ -31,13 +31,17 @@ import java.util.function.IntConsumer;
  */
 public final class PlayerControls extends FrameLayout {
     private static final String PREFS="player_controls_v1";
-    private static final String[] SKIN_NAMES={"Charcoal", "Mint handheld", "Retro sand", "Transparent violet"};
+    private static final int CLASSIC_DEFAULT=4;
+    private static final String[] SKIN_NAMES={"Charcoal", "Mint handheld", "Retro sand", "Transparent violet", "Classic Indigo", "Classic Graphite", "Classic Jade"};
     private static final int[][] SKINS={
         // body, key top, key bottom, outline, text, active/accent
         {0xff172031,0xff64738c,0xff34435a,0xffa9b7cc,0xfff5f7ff,0xff72ccff},
         {0xff294c44,0xff8cbda7,0xff497c67,0xffbddece,0xff102e26,0xffd5fba8},
         {0xffd6cab5,0xffc6b89e,0xff947e67,0xfff4e9d5,0xff392a25,0xffa74c61},
         {0xff201c33,0xff8779ad,0xff55486f,0xffc8bbe9,0xfff7efff,0xffeb99ff},
+        {0xff514982,0xff77778c,0xff292b3d,0xff181926,0xfff1edf9,0xffb8b2f3},
+        {0xff39444d,0xff777e84,0xff242a30,0xff141a1e,0xffeef3f4,0xffb3d6e3},
+        {0xff386b64,0xff8da49a,0xff263f3c,0xff14312c,0xffe9f7ef,0xffc2e5bc},
     };
     private final SharedPreferences prefs;
     private final IntConsumer sink, quickAction;
@@ -45,6 +49,7 @@ public final class PlayerControls extends FrameLayout {
     private final View screen;
     private final Overlay overlay;
     private final RectF screenRect=new RectF();
+    private final ClassicShell classicShell=new ClassicShell();
     private ControlLayout layout;
     private DisplayLayout display;
     private boolean snap=true;
@@ -66,6 +71,7 @@ public final class PlayerControls extends FrameLayout {
         addView(screen,new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT));
         addView(overlay,new LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT));
         setClipChildren(true);
+        setWillNotDraw(false);
         setMotionEventSplittingEnabled(false); // overlay itself tracks all pointers
         loadProfile(true);
     }
@@ -77,10 +83,11 @@ public final class PlayerControls extends FrameLayout {
         display=new DisplayLayout(orientation);
         String p=prefix();
         // Old seven-control geometry has a deliberately new full-screen default.
-        layout.decode(prefs.getString(p+"geometry_v2",null));
+        String savedGeometry=prefs.getString(p+"geometry_v2",null);
         display.decode(prefs.getString(p+"viewport",null));
         snap=prefs.getBoolean(p+"snap",true);
-        skin=Math.max(0,Math.min(SKINS.length-1,prefs.getInt(p+"skin",0)));
+        skin=Math.max(0,Math.min(SKINS.length-1,prefs.getInt(p+"skin",CLASSIC_DEFAULT)));
+        if(!layout.decode(savedGeometry)&&classic())layout.classicDefaults();
         opacity=ControlLayout.clamp(prefs.getFloat(p+"opacity",skin==3?.52f:.96f),.16f,1f);
         tintSet=prefs.getBoolean(p+"tint_set",false);
         customTint=prefs.getInt(p+"tint",0xff56b29b)|0xff000000;
@@ -172,7 +179,9 @@ public final class PlayerControls extends FrameLayout {
             "Button tint"+(tintSet?" • custom":" • skin default"),
             "Reset layout and game screen",
             "Reset skin / appearance",
-            "Show / hide individual controls"
+            "Show / hide individual controls",
+            "Apply classic handheld layout and skin",
+            "Restore layout before classic preset"
         };
         new AlertDialog.Builder(getContext()).setTitle("Touch controls")
             .setItems(options,(dialog,which)->{
@@ -184,10 +193,21 @@ public final class PlayerControls extends FrameLayout {
                     case 4:
                         new AlertDialog.Builder(getContext()).setTitle("Reset this layout?")
                             .setMessage("Only this orientation’s game screen and control layout will reset.")
-                            .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,n)->{layout.reset();display.reset();persist();requestLayout();overlay.invalidate();}).show();
+                            .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,n)->{if(classic())layout.classicDefaults();else layout.reset();display.reset();persist();requestLayout();overlay.invalidate();}).show();
                         break;
                     case 6:visibilityDialog();break;
-                    case 5:skin=0;opacity=.96f;tintSet=false;setBackgroundColor(SKINS[skin][0]);persist();overlay.invalidate();break;
+                    case 7:new AlertDialog.Builder(getContext()).setTitle("Apply classic handheld layout?")
+                            .setMessage("Use the original console-inspired positions and skin in this orientation. Your previous positions are retained for restoration; the game viewport is unchanged.")
+                            .setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,n)->{
+                                ControlLayout preset=new ControlLayout(landscape);preset.classicDefaults();
+                                if(!layout.encode().equals(preset.encode()))prefs.edit().putString(prefix()+"before_classic_geometry",layout.encode()).apply();
+                                layout.classicDefaults();applySkin(CLASSIC_DEFAULT);invalidate();overlay.invalidate();
+                            }).show();break;
+                    case 8:
+                        if(layout.decode(prefs.getString(prefix()+"before_classic_geometry",null))){persist();invalidate();overlay.invalidate();}
+                        else Toast.makeText(getContext(),"No pre-classic layout saved for this orientation.",Toast.LENGTH_SHORT).show();
+                        break;
+                    case 5:skin=CLASSIC_DEFAULT;opacity=.96f;tintSet=false;setBackgroundColor(SKINS[skin][0]);persist();invalidate();overlay.invalidate();break;
                     default:break;
                 }
             }).setNegativeButton("Close",null).show();
@@ -200,18 +220,26 @@ public final class PlayerControls extends FrameLayout {
         new AlertDialog.Builder(getContext()).setTitle("Visible controls")
             .setMultiChoiceItems(labels,values,(d,i,on)->{
                 if(i==ControlLayout.MENU){((AlertDialog)d).getListView().setItemChecked(i,true);return;}
-                layout.visible[i]=on;persist();overlay.invalidate();
+                layout.visible[i]=on;persist();invalidate();overlay.invalidate();
             }).setPositiveButton("Done",null).show();
+    }
+
+    private boolean classic(){return skin>=CLASSIC_DEFAULT;}
+    private void applySkin(int index){
+        skin=index;opacity=index==3?.52f:.96f;tintSet=false;
+        setBackgroundColor(SKINS[skin][0]);
+        persist();invalidate();overlay.invalidate();
+    }
+
+    @Override protected void onDraw(Canvas c){
+        super.onDraw(c);
+        if(classic())classicShell.shell(c,getWidth(),getHeight(),screenRect,layout,SKINS[skin][0]);
     }
 
     private void chooseSkin(){
         new AlertDialog.Builder(getContext()).setTitle("Original controller skins")
             .setSingleChoiceItems(SKIN_NAMES,skin,(d,index)->{
-                skin=index;
-                opacity=index==3?.52f:.96f;
-                tintSet=false;
-                setBackgroundColor(SKINS[skin][0]);
-                persist();overlay.invalidate();d.dismiss();
+                applySkin(index);d.dismiss();
             }).setNegativeButton("Cancel",null).show();
     }
 
@@ -311,7 +339,9 @@ public final class PlayerControls extends FrameLayout {
             p.setStyle(Paint.Style.FILL);p.setShader(null);
             p.setColor(((Math.round(opacity*95))<<24));
             float round=(i==ControlLayout.A||i==ControlLayout.B)?hx:hy*.48f;
-            if(i==ControlLayout.DPAD){
+            if(classic()){
+                classicShell.key(c,i,x,y,hx,hy,top,bottom,palette[3],palette[4],palette[5],opacity,currentMask);
+            }else if(i==ControlLayout.DPAD){
                 // Round base and inset cross. The base is also a wide touch target.
                 c.drawCircle(x,y,hx*.94f,p);
                 p.setColor(controlColor(bottom));c.drawCircle(x,y,hx*.91f,p);
@@ -416,7 +446,7 @@ public final class PlayerControls extends FrameLayout {
         private void resizeSelected(float value){
             if(selected==SCREEN){display.resize(value,getWidth(),getHeight());requestLayout();}
             else layout.resize(selected,value,getWidth(),getHeight());
-            invalidate();
+            PlayerControls.this.invalidate();invalidate();
         }
         private float distance(MotionEvent e){return (float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1));}
         private boolean editTouch(MotionEvent e){
@@ -450,7 +480,7 @@ public final class PlayerControls extends FrameLayout {
                     float x=quantize(e.getX(pointer)+dragOffsetX,getWidth()),y=quantize(e.getY(pointer)+dragOffsetY,getHeight());
                     if(selected==SCREEN){display.move(x,y,getWidth(),getHeight());requestLayout();}
                     else layout.move(selected,x,y,getWidth(),getHeight());
-                    invalidate();
+                    PlayerControls.this.invalidate();invalidate();
                 }
             }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_UP){
                 if(pinching||dragPointer>=0){dragPointer=-1;pinching=false;persist();}

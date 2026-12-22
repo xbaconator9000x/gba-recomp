@@ -56,6 +56,24 @@ public final class ControlLayoutTest {
 
     }
 
+    private static void classic(float w,float h){
+        boolean land=w>=h;ControlLayout m=new ControlLayout(land);m.classicDefaults();
+        DisplayLayout d=new DisplayLayout(land);
+        float vx=d.centerX(w,h)-d.width(w,h)/2,vr=vx+d.width(w,h);
+        for(int i=0;i<ControlLayout.COUNT;i++){
+            float cx=m.centerX(i,w,h),cy=m.centerY(i,w,h),rx=m.halfW(i,w,h),ry=m.halfH(i,w,h);
+            check(cx-rx>=-.01f&&cx+rx<=w+.01f&&cy-ry>=-.01f&&cy+ry<=h+.01f,"classic bounds "+i);
+            check(m.find(cx,cy,w,h)==i,"classic centre "+i+" "+w+"x"+h);
+            if(w==2048&&h==945)check(cx+rx<=vx+.01f||cx-rx>=vr-.01f,"classic game clear "+i);
+        }
+        check(m.centerX(ControlLayout.A,w,h)>m.centerX(ControlLayout.B,w,h)&&m.centerY(ControlLayout.A,w,h)<m.centerY(ControlLayout.B,w,h),"classic diagonal A/B");
+        float x=m.centerX(ControlLayout.DPAD,w,h),y=m.centerY(ControlLayout.DPAD,w,h),r=m.halfW(ControlLayout.DPAD,w,h);
+        check(m.inputAt(x+.55f*r,y-.55f*r,w,h)==(ControlLayout.RIGHT|ControlLayout.UP),"classic diagonal touch");
+        check(m.inputAt(x-.7f*r,y,w,h)==ControlLayout.LEFT,"classic left");
+        String encoded=m.encode();ControlLayout copy=new ControlLayout(land);
+        check(copy.decode(encoded)&&copy.encode().equals(encoded),"classic layout persistence");
+    }
+
     public static void main(String[] args){
         defaults(true,2048,945);
         defaults(true,2048,820);
@@ -65,6 +83,7 @@ public final class ControlLayoutTest {
         defaults(false,945,1900);
         defaults(false,720,1080);
         defaults(false,720,740);
+        classic(2048,945);classic(2048,820);classic(1280,720);classic(960,720);classic(800,760);classic(945,2048);classic(720,1080);classic(720,740);
         System.out.println("PASS ControlLayout "+checks+" checks, landscape/portrait, controls, diagonal, persistence and bounds");
     }
 }

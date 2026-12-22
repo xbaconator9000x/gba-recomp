@@ -101,3 +101,27 @@ This is a source and signature-verified engineering preview. Pure Java tests
 cover the exact reported phone viewport, seven other screen sizes and input,
 visibility, drag/resize and profile persistence. Physical-device validation of
 these new UI interactions is still pending.
+
+
+## 0.4.4 preview: classic handheld skin
+
+The controller has three original console-inspired shells: Classic Indigo,
+Classic Graphite and Classic Jade. These are drawn procedurally with recessed
+cross-shaped D-pad, bevelled diagonal A/B buttons, slim shoulders, oval
+Start/Select, contoured case rim and a decorative speaker grille. No third-party
+skin assets or branding are included. The screen remains the largest complete
+3:2 rectangle, with the shell behind it rather than reducing game area.
+
+New layouts default to Classic Indigo with a classic arrangement. Existing
+skin and layout preferences stay intact. From **MENU → Skins and control
+layout**, choose **Skin** to change appearance without moving anything, or
+**Apply classic handheld layout and skin** to set the classic positions for
+the current orientation. **Restore layout before classic preset** recovers
+those prior positions. All controls and the screen remain independently
+positionable and resizable, and emulator shortcuts remain available.
+The preset does not alter saves, state slots or native emulation.
+
+Pure Java geometry/input coverage is expanded to 752 assertions, including
+classic layouts at the reported 2048 × 945 viewport and seven additional sizes.
+Android compilation and signed-package checks are verified; the new shell has
+not yet been played on Wade’s physical device.

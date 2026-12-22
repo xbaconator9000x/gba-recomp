@@ -38,6 +38,19 @@ final class ControlLayout {
         }
     }
 
+    /** Classic horizontal handheld arrangement, with GBA-like button groups.
+     *  Keep emulator shortcuts separate and preserve the full native display. */
+    void classicDefaults(){
+        reset();
+        if(landscape){
+            set(DPAD,.075f,.44f,.30f);
+            set(L,.08f,.080f,.29f);set(R,.92f,.080f,.29f);
+            set(A,.945f,.43f,.165f);set(B,.895f,.58f,.159f);
+            set(SELECT,.06f,.69f,.18f);set(START,.10f,.79f,.18f);
+            set(REWIND,.075f,.207f,.19f);set(SPEED,.925f,.207f,.19f);
+        }
+    }
+
     void set(int index, float nx, float ny, float ns) {
         x[index] = clamp(nx, 0, 1);
         y[index] = clamp(ny, 0, 1);
