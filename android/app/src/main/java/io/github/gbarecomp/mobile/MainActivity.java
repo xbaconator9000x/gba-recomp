@@ -43,6 +43,8 @@ public final class MainActivity extends Activity {
     private static native long nativeExecuted();
     private static native int nativeFrame(int pressed, int[] pixels, short[] audio);
     private static native int nativeSave();
+    private static native int nativeLoadHd(byte[] pack);
+    private static native int nativeDisableHd();
     private static native byte[] nativeExportSave();
     private static native int nativeImportSave(byte[] bytes);
     private static native int nativeReset();
@@ -53,7 +55,7 @@ public final class MainActivity extends Activity {
     private static native int nativeRewindAvailable();
     private static native int nativeRewind(int samples);
     private static native int nativeRewindFrame(int samples,int[] pixels);
-    private static final int OPEN_ROM = 11, IMPORT_SAVE=12, EXPORT_SAVE=13, EXPORT_SCREEN=14, IMPORT_STICKER=15, MAX_ROM = 32*1024*1024;
+    private static final int OPEN_ROM = 11, IMPORT_SAVE=12, EXPORT_SAVE=13, EXPORT_SCREEN=14, IMPORT_STICKER=15, IMPORT_HD=16, MAX_HD=48*1024*1024, MAX_ROM = 32*1024*1024;
     private final ExecutorService player = Executors.newSingleThreadExecutor();
     private final AtomicInteger touch = new AtomicInteger(), pad = new AtomicInteger(), analog = new AtomicInteger();
     private final Set<Integer> heldKeys=new HashSet<>();
@@ -64,6 +66,9 @@ public final class MainActivity extends Activity {
     private AlertDialog mappingDialog;
     private SharedPreferences settings;
     private volatile int speed=1;
+    // Explicit cartridge-session opt-in. A new ROM never inherits another pack.
+    private volatile int hdScale=1;
+    private int displayPixelCount(){return 240*160*hdScale*hdScale;}
     private volatile boolean muted;
     private boolean immersive;
     private volatile boolean rewindEnabled;
@@ -150,7 +155,7 @@ public final class MainActivity extends Activity {
         if(!rewinding||epoch!=rewindEpoch||busy||destroyed)return;
         busy=true;
         player.execute(()->{
-            int restored=0,remaining=0;String error=null;int[] pixels=new int[240*160];
+            int restored=0,remaining=0;String error=null;int[] pixels=new int[displayPixelCount()];
             try{restored=nativeRewindFrame(TransportControls.HOLD_SAMPLES,pixels);remaining=nativeRewindAvailable();}
             catch(Exception e){error=e.getMessage();}
             final int count=restored,left=remaining;final String failure=error;
@@ -230,7 +235,7 @@ public final class MainActivity extends Activity {
     private void showMenu() {
         if(busy||menuOpen)return;
         stopLoop();menuOpen=true;
-        String[] entries={paused?"Resume":"Resume game","Open ROM","Save backup (export .sav)","Restore backup (import .sav)","Speed: "+speedLabel(),"Controller setup","Skins and control layout","Pause game","Recent ROMs","Reset cartridge","Capture game screenshot",muted?"Sound: Off":"Sound: On","Fullscreen: "+(immersive?"On":"Off"),"Save state","Load state","Rewind","Runtime details"};
+        String[] entries={paused?"Resume":"Resume game","Open ROM","Save backup (export .sav)","Restore backup (import .sav)","Speed: "+speedLabel(),"Controller setup","Skins and control layout","Pause game","Recent ROMs","Reset cartridge","Capture game screenshot",muted?"Sound: Off":"Sound: On","Fullscreen: "+(immersive?"On":"Off"),"Save state","Load state","Rewind","Runtime details","Experimental HD: "+(hdScale==1?"Off":hdScale+"×")};
         AlertDialog d=new AlertDialog.Builder(this).setTitle("GBA-Recomp").setItems(entries,(dialog,which)->{
             menuOpen=false;
             switch(which) {
@@ -250,6 +255,7 @@ public final class MainActivity extends Activity {
                 case 13:showSlots(true);break;
                 case 14:showSlots(false);break;
                 case 15:showRewind();break;
+                case 17:showHd();break;
                 case 16:new AlertDialog.Builder(this).setTitle("Runtime details").setMessage(gameName+"\n"+status.getText()).setPositiveButton("OK",(detail,w)->startLoop()).setOnCancelListener(detail->startLoop()).show();break;
             }
         }).setNegativeButton("Close",(dialog,which)->{menuOpen=false;startLoop();}).create();
@@ -310,7 +316,7 @@ public final class MainActivity extends Activity {
     private void performRewind(int samples){
         busy=true;menuOpen=false;
         player.execute(()->{
-            int restored=0,remaining=0;String message;int[] pixels=new int[240*160];
+            int restored=0,remaining=0;String message;int[] pixels=new int[displayPixelCount()];
             try{restored=nativeRewindFrame(samples,pixels);remaining=nativeRewindAvailable();message=restored==0?"No rewind history yet":"Rewound approximately "+(restored/2.0)+" s";}
             catch(Exception e){message="Rewind failed: "+e.getMessage();}
             final String result=message;final int count=restored,left=remaining;
@@ -451,6 +457,41 @@ public final class MainActivity extends Activity {
             });
         });
     }
+    private void showHd(){
+        if(!loaded){report("Open a ROM before importing an HD pack");startLoop();return;}
+        stopLoop();menuOpen=true;
+        String[] options=hdScale==1?new String[]{"Import ROM-matched HD pack (current session only)"}:new String[]{"Replace HD pack","Turn HD off"};
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Experimental HD • presentation only")
+            .setItems(options,(dialog,which)->{
+                menuOpen=false;
+                if(which==0){pickHd();return;}
+                busy=true;player.execute(()->{
+                    String message;
+                    try{nativeDisableHd();hdScale=1;message="HD off";}catch(Exception e){message="Cannot disable HD: "+e.getMessage();}
+                    final String result=message;runOnUiThread(()->{busy=false;report(result);startLoop();});
+                });
+            }).setNegativeButton("Back",(dialog,which)->{menuOpen=false;startLoop();}).create();
+        d.setOnCancelListener(dialog->{menuOpen=false;startLoop();});d.show();
+    }
+    private void pickHd(){
+        stopLoop();busy=true;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(i,IMPORT_HD);}
+        catch(Exception e){busy=false;report("HD pack picker unavailable: "+e.getMessage());startLoop();}
+    }
+    private void importHd(Uri uri){
+        player.execute(()->{
+            String message;
+            try{
+                int scale=nativeLoadHd(readBounded(uri,MAX_HD));
+                if(scale!=2&&scale!=4)throw new IllegalStateException("Unexpected HD scale");
+                hdScale=scale;message="Experimental HD "+scale+"× enabled for this session";
+            }catch(Exception|OutOfMemoryError e){message="HD pack not loaded: "+e.getMessage();}
+            final String result=message;
+            runOnUiThread(()->{if(destroyed)return;busy=false;report(result);startLoop();});
+        });
+    }
     private void pickRom() {
         stopLoop();busy=true;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -461,10 +502,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(request!=OPEN_ROM && request!=IMPORT_SAVE && request!=EXPORT_SAVE && request!=EXPORT_SCREEN && request!=IMPORT_STICKER)return;
+        if(request!=OPEN_ROM && request!=IMPORT_SAVE && request!=EXPORT_SAVE && request!=EXPORT_SCREEN && request!=IMPORT_STICKER&&request!=IMPORT_HD)return;
         if(result!=RESULT_OK || data==null || data.getData()==null){pendingScreen=null;busy=false; startLoop(); return; }
         if(request==EXPORT_SCREEN){writeScreen(data.getData());return;}
         if(request==IMPORT_STICKER){importSticker(data.getData());return;}
+        if(request==IMPORT_HD){importHd(data.getData());return;}
         if(request==IMPORT_SAVE||request==EXPORT_SAVE){transferSave(request,data.getData());return;}
         Uri uri=data.getData();
         try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
@@ -486,6 +528,7 @@ public final class MainActivity extends Activity {
                 File save=new File(saves,key+".sav");
                 File compiler=new File(getApplicationInfo().nativeLibraryDir,"libtcc.so");
                 compiledBlocks=nativeOpen(bytes,save.getAbsolutePath(),compiler.isFile()?compiler.getAbsolutePath():"");
+                hdScale=1;
                 if(rewindEnabled)try{nativeRewindEnable(1);}catch(Exception e){rewindEnabled=false;settings.edit().putBoolean("rewind",false).apply();}
                 String title="cartridge";
                 try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())title=c.getString(0).replaceFirst("(?i)\\.gba$","");}catch(Exception ignored){}
@@ -516,7 +559,7 @@ public final class MainActivity extends Activity {
     }
     private void play(int generation) {
         AudioTrack audio=speed==1&&!muted?makeAudio():null;
-        int[] pixels=new int[240*160]; short[] samples=new short[4096];
+        int[] pixels=new int[displayPixelCount()]; short[] samples=new short[4096];
         long next=System.nanoTime(),lastSave=next,nextDraw=next;
         try {
             while(running && generation==playbackGeneration) {
@@ -547,10 +590,16 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){active=false; stopLoop();player.execute(()->{try{nativeSave();}catch(Exception ignored){}});super.onPause();}
     @Override protected void onDestroy(){destroyed=true;stopLoop();player.shutdown();super.onDestroy();}
     private final class Screen extends View {
-        private final Bitmap bitmap=Bitmap.createBitmap(240,160,Bitmap.Config.ARGB_8888);
+        private Bitmap bitmap=Bitmap.createBitmap(240,160,Bitmap.Config.ARGB_8888);
         private final Paint paint=new Paint(); private final Rect dest=new Rect(); private boolean ready;
         Screen(){super(MainActivity.this);paint.setFilterBitmap(false);}
-        void update(int[] pixels){bitmap.setPixels(pixels,0,240,0,0,240,160);ready=true;invalidate();}
+        void update(int[] pixels){
+            int scale=pixels.length==240*160?1:pixels.length==240*160*4?2:pixels.length==240*160*16?4:0;
+            if(scale==0)return;
+            int w=240*scale,h=160*scale;
+            if(bitmap.getWidth()!=w){Bitmap next=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);bitmap.recycle();bitmap=next;}
+            bitmap.setPixels(pixels,0,w,0,0,w,h);ready=true;invalidate();
+        }
         @Override protected void onDraw(Canvas c){
             c.drawColor(Color.BLACK);
             if(!ready)return;

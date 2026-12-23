@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 gba-core = { path = "../gba-core", features = ["experimental-snapshots"] }
 recomp-core = { path = "../recomp-core" }
 libloading = "0.8"
+sha2 = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"

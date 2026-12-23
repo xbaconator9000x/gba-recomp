@@ -1,5 +1,6 @@
 //! Mobile player core with bounded optional compiled-block dispatch.
 mod native;
+mod hd;
 use native::NativeProgram;
 use gba_core::Machine;
 #[cfg(test)] use gba_core::Bus;
@@ -20,6 +21,8 @@ pub struct Player {
     rewind_enabled: bool,
     since_capture: u32,
     rewind_error: Option<String>,
+    hd: Option<hd::Hd>,
+    #[cfg(target_os = "android")] presentation: Vec<i32>,
 }
 impl Player {
     pub fn new(rom: Vec<u8>, save_path: PathBuf) -> Result<Self, String> {
@@ -39,7 +42,7 @@ impl Player {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
-        Ok(Self { machine, save_path, last_saved, native: None, blocks_run: 0, fallback_steps: 0, rewind: Default::default(), rewind_enabled: false, since_capture: 0, rewind_error: None })
+        Ok(Self { machine, save_path, last_saved, native: None, blocks_run: 0, fallback_steps: 0, rewind: Default::default(), rewind_enabled: false, since_capture: 0, rewind_error: None, hd:None, #[cfg(target_os = "android")] presentation:Vec::new() })
     }
 
     pub fn enable_native(&mut self, path: &std::path::Path) -> Result<usize,String> {
@@ -47,10 +50,38 @@ impl Player {
         let count=program.len(); self.native=Some(program); Ok(count)
     }
 
-    pub fn frame(&mut self, pressed: u16, out: &mut [i32], audio: &mut [i16]) -> Result<usize, String> {
-        if out.len() != WIDTH * HEIGHT {
-            return Err("Wrong frame buffer size".into());
-        }
+    pub fn frame(&mut self, pressed:u16,out:&mut[i32],audio:&mut[i16])->Result<usize,String>{
+        if out.len()!=WIDTH*HEIGHT{return Err("Wrong frame buffer size".into())}
+        let n=self.advance_frame(pressed,audio)?;
+        self.copy_frame(out);Ok(n)
+    }
+    pub fn load_hd(&mut self,pack:&[u8])->Result<usize,String>{
+        // Parse fully before changing the active presentation.
+        let h=hd::Hd::load(&self.machine.bus.rom,pack)?;
+        let scale=h.scale();self.hd=Some(h);Ok(scale)
+    }
+    pub fn disable_hd(&mut self){self.hd=None}
+    pub fn hd_stats(&self)->Option<(u64,u64)>{self.hd.as_ref().map(|h|(h.drawn,h.fallback))}
+    pub fn display_scale(&self)->usize{self.hd.as_ref().map_or(1,|h|h.scale())}
+    pub fn display_pixels(&self)->usize{WIDTH*HEIGHT*self.display_scale()*self.display_scale()}
+    pub fn display_frame(&mut self,pressed:u16,out:&mut[i32],audio:&mut[i16])->Result<usize,String>{
+        if out.len()!=self.display_pixels(){return Err("Wrong display buffer size".into())}
+        let n=self.advance_frame(pressed,audio)?;
+        self.copy_display(out);Ok(n)
+    }
+    fn copy_display(&mut self,out:&mut[i32]){
+        if let Some(h)=&mut self.hd{
+            h.step(&self.machine.bus,self.machine.bus.frames);
+            h.copy_argb(out);
+        }else{self.copy_frame(out)}
+    }
+    pub fn rewind_display_frame(&mut self,samples:usize,out:&mut[i32])->Result<usize,String>{
+        if out.len()!=self.display_pixels(){return Err("Wrong rewind display buffer size".into())}
+        let n=self.rewind_steps(samples)?;
+        if n>0{self.copy_display(out)}
+        Ok(n)
+    }
+    fn advance_frame(&mut self,pressed:u16,audio:&mut[i16])->Result<usize,String>{
         self.machine.bus.keys = !pressed & 0x3ff;
         if let Some(native)=&self.native {
             let (_,a,b)=native.frame(&mut self.machine); self.blocks_run+=a; self.fallback_steps+=b;
@@ -59,7 +90,6 @@ impl Player {
             self.machine.bus.audio_buf.clear();
             return Err("Guest frame stalled".into());
         }
-        self.copy_frame(out);
         let count = self.machine.bus.audio_buf.len().min(audio.len()) & !1;
         audio[..count].copy_from_slice(&self.machine.bus.audio_buf[..count]);
         self.machine.bus.audio_buf.clear();
@@ -240,20 +270,40 @@ mod jni_bridge {
         mut env: JNIEnv, _: JClass, pressed: jint, pixels: JIntArray, samples: JShortArray,
     ) -> jint {
         let result = (|| -> Result<usize, String> {
-            if env.get_array_length(&pixels).map_err(|e| e.to_string())? as usize != WIDTH * HEIGHT ||
-               env.get_array_length(&samples).map_err(|e| e.to_string())? < 4096 {
+            if env.get_array_length(&samples).map_err(|e| e.to_string())? < 4096 {
                 return Err("Invalid frame or audio array length".into());
             }
             let mut guard = PLAYER.lock().map_err(|_| "Player lock failed".to_string())?;
             let player = guard.as_mut().ok_or("No cartridge loaded")?;
-            let mut frame = [0i32; WIDTH * HEIGHT];
-            let mut audio = [0i16; 4096];
-            let n = player.frame(pressed as u16, &mut frame, &mut audio)?;
-            env.set_int_array_region(&pixels, 0, &frame).map_err(|e| e.to_string())?;
+            let pixels_len=player.display_pixels();
+            if env.get_array_length(&pixels).map_err(|e|e.to_string())? as usize!=pixels_len{return Err("Wrong display buffer size".into())}
+            let mut frame=std::mem::take(&mut player.presentation);
+            frame.resize(pixels_len,0);
+            let mut audio=[0i16;4096];
+            let rendered=player.display_frame(pressed as u16,&mut frame,&mut audio)
+                .and_then(|n|{env.set_int_array_region(&pixels,0,&frame).map_err(|e|e.to_string())?;Ok(n)});
+            player.presentation=frame;
+            let n=rendered?;
             env.set_short_array_region(&samples, 0, &audio[..n]).map_err(|e| e.to_string())?;
             Ok(n)
         })();
         match result { Ok(n) => n as jint, Err(e) => fail(&mut env, e) }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeLoadHd(mut env:JNIEnv,_:JClass,pack:JByteArray)->jint{
+        let result=(||->Result<usize,String>{
+            let n=env.get_array_length(&pack).map_err(|e|e.to_string())? as usize;
+            if n>hd::Hd::MAX_PACK{return Err("HD pack exceeds size limit".into())}
+            let bytes=env.convert_byte_array(pack).map_err(|e|e.to_string())?;
+            let mut guard=PLAYER.lock().map_err(|_|"Player lock failed".to_string())?;
+            guard.as_mut().ok_or("No cartridge loaded".to_string())?.load_hd(&bytes)
+        })();
+        match result{Ok(v)=>v as jint,Err(e)=>fail(&mut env,e)}
+    }
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeDisableHd(mut env:JNIEnv,_:JClass)->jint{
+        on_player(&mut env,|p|{p.disable_hd();p.presentation=Vec::new();Ok(1)})
     }
 
     #[no_mangle]
@@ -327,13 +377,14 @@ mod jni_bridge {
     #[no_mangle]
     pub extern "system" fn Java_io_github_gbarecomp_mobile_MainActivity_nativeRewindFrame(mut env:JNIEnv,_:JClass,steps:jint,pixels:JIntArray)->jint {
         let result=(||->Result<usize,String>{
-            if env.get_array_length(&pixels).map_err(|e|e.to_string())? as usize!=WIDTH*HEIGHT{return Err("Invalid rewind frame array length".into())}
             let mut guard=PLAYER.lock().map_err(|_|"Player lock failed".to_string())?;
             let p=guard.as_mut().ok_or("No cartridge loaded")?;
-            let mut frame=[0i32;WIDTH*HEIGHT];
-            let n=p.rewind_frame(steps.clamp(1,32) as usize,&mut frame)?;
-            if n>0{env.set_int_array_region(&pixels,0,&frame).map_err(|e|e.to_string())?;}
-            Ok(n)
+            let pixels_len=p.display_pixels();
+            if env.get_array_length(&pixels).map_err(|e|e.to_string())? as usize!=pixels_len{return Err("Wrong rewind display buffer size".into())}
+            let mut frame=std::mem::take(&mut p.presentation);frame.resize(pixels_len,0);
+            let rendered=p.rewind_display_frame(steps.clamp(1,32) as usize,&mut frame)
+                .and_then(|n|{if n>0{env.set_int_array_region(&pixels,0,&frame).map_err(|e|e.to_string())?;}Ok(n)});
+            p.presentation=frame;rendered
         })();
         match result{Ok(n)=>n as jint,Err(e)=>fail(&mut env,e)}
     }
@@ -355,6 +406,36 @@ mod tests {
             r[at..at+4].copy_from_slice(&word.to_le_bytes());
         }
         r
+    }
+    #[test]
+    fn hd_player_preserves_guest_frames_snapshot_and_rewind(){
+        let r=rom();let dir=std::env::temp_dir().join(format!("gba-hd-player-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut plain=Player::new(r.clone(),dir.join("native.sav")).unwrap();
+        let mut high=Player::new(r.clone(),dir.join("hd.sav")).unwrap();
+        let pack=hd::fixture_pack(&r,2,&hd::fixture_tiles(2),&[],&[]);
+        assert_eq!(high.load_hd(&pack).unwrap(),2);
+        assert!(high.load_hd(b"invalid").is_err());assert_eq!(high.display_scale(),2);
+        assert!(high.display_frame(0,&mut [0;WIDTH*HEIGHT],&mut [0;4096]).is_err());
+        assert_eq!(high.machine.bus.frames,0);
+        let mut a=vec![0;WIDTH*HEIGHT];let mut b=vec![0;WIDTH*HEIGHT*4];let mut aud1=[0;4096];let mut aud2=[0;4096];
+        plain.set_rewind(true).unwrap();high.set_rewind(true).unwrap();
+        for _ in 0..65{
+            let na=plain.frame(1,&mut a,&mut aud1).unwrap();
+            let nb=high.display_frame(1,&mut b,&mut aud2).unwrap();
+            assert_eq!(na,nb);assert_eq!(&aud1[..na],&aud2[..nb]);
+            assert_eq!(plain.machine.bus.framebuffer,high.machine.bus.framebuffer);
+            for y in 0..HEIGHT{for x in 0..WIDTH{
+                for dy in 0..2{for dx in 0..2{assert_eq!(b[(2*y+dy)*WIDTH*2+2*x+dx],a[y*WIDTH+x]);}}
+            }}
+        }
+        assert_eq!(high.machine.save_state().unwrap(),plain.machine.save_state().unwrap());
+        let n=plain.rewind_frame(1,&mut a).unwrap();
+        assert_eq!(n,high.rewind_display_frame(1,&mut b).unwrap());assert!(n>0);
+        assert_eq!(high.machine.save_state().unwrap(),plain.machine.save_state().unwrap());
+        high.disable_hd();assert_eq!(high.display_scale(),1);
+        assert_eq!(Player::new(r,dir.join("new.sav")).unwrap().display_scale(),1);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn expected_red_frame_and_active_low_input() {

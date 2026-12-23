@@ -191,3 +191,59 @@ invalid path/PNG rejection. Android instrumentation includes generated
 transparent PNG import through the same private store used by the document
 picker, a deliberate sticker-over-control tap, and a two-process cold-reopen
 test. The document picker itself is not automated.
+
+## Experimental HD pack preview (source candidate)
+
+This is a session-only, opt-in presentation layer; it does not increase guest
+resolution or edit the ROM/save. Use Menu → Experimental HD → Import ROM-matched
+HD pack. Native 240×160 remains the default; a newly opened ROM clears the pack.
+Turn it off in the same menu. Rewind and state restoration redraw the restored
+guest frame without advancing a new one.
+
+Creators can package their own raw replacement records with
+`tools/experiments/package_hd_assets.py`:
+
+```sh
+python3 tools/experiments/package_hd_assets.py --rom YOUR.gba --scale 2 \
+  --tiles tiles2.bin --water water2.bin --actors actors2.bin --output your.gbhd
+```
+
+All texture sections are optional, but at least one record is required.
+`tiles` records are 32 original 4bpp bytes + palette bank byte (0–15) + 16
+RGBA variants of (8×scale)² pixels, in row-major 4×4 tile variant order.
+`water` uses the same header and eight animation phases each containing
+16 variants (6 guest frames per phase). `actors` records contain palette,
+width, height (valid GBA OBJ geometry) and little-endian 32-bit FNV-1a of
+live 4bpp character data, then width×height×scale² RGBA bytes.
+These are exact matching keys, not pointers or executable code.
+No ROM, pack or third-party game graphics are included.
+
+The single file has magic GBHDv001, ROM SHA256, scale byte (2 or 4), three
+zero reserved bytes, three little-endian u32 section lengths, payload SHA256,
+and the three sections in order; hard 48 MiB total limit, at most 512 records
+per section, no duplicates within a section, no invalid palette/geometry or
+trailing data. A bad or wrong-ROM file leaves the previously active profile
+unchanged. Unsupported display modes, active mosaic (size > 1), potentially visible affine or
+OBJ-window objects, forced blank and frames without a matching texture fall
+back to nearest-neighbour native LCD. This is not a universal HD remaster or
+battle renderer; only the earlier reviewed desktop New Bark route has actual
+gameplay performance evidence. Rendering remains CPU-based.
+
+The Android JNI paths compile-check against both arm64 and x86-64 targets.
+Host tests cover 2×/4× known Mode 0 replacement, mismatched/corrupt pack,
+native fallback, exact guest state/audio and rewind parity. Actual host-side Android Player replay of unmodified user-supplied H&S 2.0.6
+from a fresh, controller-recorded New Bark Town route matched native snapshots
+at 25-frame intervals and the final frame, with exact audio for all 650
+frames. The ROM-bound 4× diagnostic pack (245 tiles, 32 animated water keys,
+15 actors) rendered 650/650 HD, zero fallback, 87.86 FPS vs 224.19 native on
+Linux x86-64 CPU, excluding setup and file IO. This is not the earlier
+photoreal art pack or handset performance. An initial conservative guard
+fell back because H&S sets mosaic enable with a zero size register; the
+guard now rejects only effective mosaic. Both Android target checks and
+Java API 35 source compilation pass; the additional Android JNI smoke path
+is prepared but unexecuted. No signed APK or Android device/emulator runtime
+performance claim is made by this source-only checkpoint.
+
+### HD 0.4.8 candidate, Android runtime acceptance
+
+A disposable Android API 28 x86_64 AVD (software TCG, not handset performance) ran the actual dual-ABI APK and same-package instrumentation. `hdOnly` creates an independent synthetic Mode 0 BG1 cartridge with red native pixels, replaces exact tile identities at 2×/4× with alternating blue/white subpixels and checks every output pixel. Malformed import leaves the valid pack active; disabling HD restores exact native red. The full smoke also passed native recompilation calls, native Flash save export, invalid-size rejection, state restoration, HD fallback/rewind and actual inline speed/rewind touches. Existing preview signing key's unlock credential was unavailable, so a disposable local signer was used only for the AVD. The 0.4.7 user APK remains unchanged; no upgrade or physical-device performance claim. The app source and unsigned staging APK are checkpointed separately, without a key or ROM.

@@ -18,11 +18,12 @@ import java.util.Arrays;
 
 public class NativeSmoke extends Instrumentation {
  private boolean visualOnly;
+ private boolean hdOnly;
  private String stickerStage;
  static Method get(Class<?> c,String name,Class<?>... args)throws Exception{
   Method m=c.getDeclaredMethod(name,args);m.setAccessible(true);return m;
  }
- @Override public void onCreate(Bundle args) {super.onCreate(args);visualOnly="true".equals(args.getString("visualOnly"));stickerStage=args.getString("stickerStage");start();}
+ @Override public void onCreate(Bundle args) {super.onCreate(args);visualOnly="true".equals(args.getString("visualOnly"));hdOnly="true".equals(args.getString("hdOnly"));stickerStage=args.getString("stickerStage");start();}
  static Field field(Class<?> c,String name)throws Exception{Field f=c.getDeclaredField(name);f.setAccessible(true);return f;}
  static Object val(Object o,String name)throws Exception{return field(o.getClass(),name).get(o);}
  void assertUi(boolean condition,String message){if(!condition)throw new IllegalStateException(message);}
@@ -150,10 +151,44 @@ public class NativeSmoke extends Instrumentation {
   }else throw new IllegalStateException("Unexpected sticker test stage");
   runOnMainSync(a::finish);waitForIdleSync();
  }
+ // A small owned cartridge paints a uniform native-red BG1 in Mode 0.
+ // Its HD pack deliberately varies individual subpixels, proving real replacement, not scaling.
+ void matchedHd(Class<?> c)throws Exception{
+  byte[] rom=new byte[4096];ByteBuffer b=ByteBuffer.wrap(rom).order(ByteOrder.LITTLE_ENDIAN);
+  b.putInt(0,0xea00002e);
+  int[] code={0xe59f0044,0xe59f1044,0xe1c010b0,0xe59f1040,0xe1c010ba,
+    0xe59f003c,0xe59f103c,0xe5801000,0xe59f0038,0xe59f1038,
+    0xe5801000,0xe5801004,0xe5801008,0xe580100c,0xe5801010,0xe5801014,0xe5801018,0xe580101c,0xeafffffe};
+  for(int i=0;i<code.length;i++)b.putInt(0xc0+4*i,code[i]);
+  int[] literals={0x04000000,0x00000200,0x00000800,0x05000000,0x001f0000,0x06000000,0x11111111};
+  for(int i=0;i<literals.length;i++)b.putInt(0xc0+4*(code.length+i),literals[i]);
+  Method open=get(c,"nativeOpen",byte[].class,String.class,String.class),frame=get(c,"nativeFrame",int.class,int[].class,short[].class),load=get(c,"nativeLoadHd",byte[].class),disable=get(c,"nativeDisableHd");
+  File dir=new File(getTargetContext().getCacheDir(),"matched-hd-"+System.nanoTime());assertUi(dir.mkdir(),"test folder");
+  String tcc=new File(getTargetContext().getApplicationInfo().nativeLibraryDir,"libtcc.so").toString();
+  assertUi((int)open.invoke(null,rom,new File(dir,"game.sav").toString(),tcc)>0,"fixture did not recompile");
+  int[] nativePixels=new int[240*160];short[] pcm=new short[4096];
+  for(int i=0;i<4;i++)frame.invoke(null,0,nativePixels,pcm);
+  for(int color:nativePixels)assertUi(color==0xffff0000,"native BG1 fixture not red: "+Integer.toHexString(color));
+  for(int scale:new int[]{2,4}){
+   int n=8*scale;byte[] record=new byte[33+16*n*n*4];Arrays.fill(record,0,32,(byte)0x11);
+   for(int i=0;i<16*n*n;i++){int at=33+4*i;int x=i%n;record[at]=(byte)((x%2==0)?0:255);record[at+1]=(byte)((x%2==0)?0:255);record[at+2]=(byte)255;record[at+3]=(byte)255;}
+   java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+   ByteBuffer pack=ByteBuffer.allocate(88+record.length).order(ByteOrder.LITTLE_ENDIAN);
+   pack.put("GBHDv001".getBytes(java.nio.charset.StandardCharsets.US_ASCII));pack.put(sha.digest(rom));pack.putInt(scale);pack.putInt(record.length);pack.putInt(0);pack.putInt(0);pack.put(sha.digest(record));pack.put(record);
+   assertUi((int)load.invoke(null,(Object)pack.array())==scale,"matched HD import failed");
+   int[] pixels=new int[240*160*scale*scale];
+   for(int i=0;i<3;i++)frame.invoke(null,0,pixels,pcm);
+   for(int i=0;i<pixels.length;i++)assertUi(pixels[i]==(i%2==0?0xff0000ff:0xffffffff),"matched HD subpixel mismatch "+i+" "+Integer.toHexString(pixels[i]));
+   try{load.invoke(null,(Object)new byte[88]);throw new IllegalStateException("bad pack accepted");}catch(java.lang.reflect.InvocationTargetException expected){}
+   frame.invoke(null,0,pixels,pcm);for(int i=0;i<pixels.length;i++)assertUi(pixels[i]==(i%2==0?0xff0000ff:0xffffffff),"invalid pack displaced valid one");
+   disable.invoke(null);frame.invoke(null,0,nativePixels,pcm);for(int color:nativePixels)assertUi(color==0xffff0000,"native restore mismatch");
+  }
+ }
  @Override public void onStart(){
   Bundle out=new Bundle();
   try{
    Class<?> c=getTargetContext().getClassLoader().loadClass("io.github.gbarecomp.mobile.MainActivity");
+   if(hdOnly){matchedHd(c);out.putString("stream","PASS_ANDROID_HD_MATCHED_2X_4X_SUBPIXELS\n");finish(-1,out);return;}
    if(stickerStage!=null){stickerUi(c,stickerStage);out.putString("stream","PASS_ANDROID_STICKER_"+stickerStage.toUpperCase(java.util.Locale.ROOT)+"\n");finish(-1,out);return;}
    if(visualOnly){visualUi(c);out.putString("stream","PASS_ANDROID_VISUAL_CAPTURE\n");finish(-1,out);return;}
    Method open=get(c,"nativeOpen",byte[].class,String.class,String.class),frame=get(c,"nativeFrame",int.class,int[].class,short[].class),exec=get(c,"nativeExecuted"),
@@ -187,9 +222,34 @@ public class NativeSmoke extends Instrumentation {
    for(int color:pix)if(color!=0xffff0000)throw new IllegalStateException("Bad pixel after rewind");
    flush.invoke(null);
    if(!Arrays.equals(Files.readAllBytes(path.toPath()),second))throw new IllegalStateException("Rewind overwrote cartridge save");
+   // ROM-bound, in-memory synthetic HD pack. This fixture is not a proprietary game.
+   Method loadHd=get(c,"nativeLoadHd",byte[].class),disableHd=get(c,"nativeDisableHd");
+   for(int scale:new int[]{2,4}){
+    byte[] tile=new byte[33+16*8*8*scale*scale*4];Arrays.fill(tile,0,32,(byte)0x11);
+    Arrays.fill(tile,33,tile.length,(byte)0xff);
+    java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+    ByteBuffer pack=ByteBuffer.allocate(88+tile.length).order(ByteOrder.LITTLE_ENDIAN);
+    pack.put("GBHDv001".getBytes(java.nio.charset.StandardCharsets.US_ASCII));pack.put(sha.digest(rom));
+    pack.putInt(scale);pack.putInt(tile.length);pack.putInt(0);pack.putInt(0);pack.put(sha.digest(tile));pack.put(tile);
+    assertUi((int)loadHd.invoke(null,(Object)pack.array())==scale,"HD pack import failed");
+    try{loadHd.invoke(null,(Object)new byte[]{0,1});throw new IllegalStateException("Invalid HD pack accepted");}catch(java.lang.reflect.InvocationTargetException expected){}
+    try{frame.invoke(null,0,pix,pcm);throw new IllegalStateException("Wrong HD array accepted");}catch(java.lang.reflect.InvocationTargetException expected){}
+    int[] high=new int[240*160*scale*scale];
+    for(int i=0;i<2;i++)frame.invoke(null,0,high,pcm);
+    for(int color:high)assertUi(color==0xffff0000,"Native fallback pixel changed by HD");
+    assertUi((int)rewind.invoke(null,1,high)==1,"HD rewind failed");
+    for(int color:high)assertUi(color==0xffff0000,"HD rewind LCD mismatch");
+    disableHd.invoke(null);
+    frame.invoke(null,0,pix,pcm);
+    for(int color:pix)assertUi(color==0xffff0000,"Disable HD failed to restore native frame");
+    // Refill rewind samples before testing the next scale.
+    for(int i=0;i<60;i++)frame.invoke(null,0,pix,pcm);
+   }
+   flush.invoke(null);
+   assertUi(Arrays.equals(Files.readAllBytes(path.toPath()),second),"HD changed cartridge save");
    for(int i=0;i<180;i++)frame.invoke(null,0,pix,pcm);
    transportUi(c);
-   out.putString("stream","PASS_ANDROID_INLINE_UI speed_plus_and_toggle=true rewind_hold_and_release=true PASS_ANDROID_FEATURES blocks="+blocks+" native_calls="+calls+" pixels="+pix.length+" flash_export=131072 wrong_size_rejected=true state_load_preserved_sav=true rewind_preserved_sav=true\n");
+   out.putString("stream","PASS_ANDROID_INLINE_UI speed_plus_and_toggle=true rewind_hold_and_release=true PASS_ANDROID_HD_IMPORT_FALLBACK_REWIND PASS_ANDROID_FEATURES blocks="+blocks+" native_calls="+calls+" pixels="+pix.length+" flash_export=131072 wrong_size_rejected=true state_load_preserved_sav=true rewind_preserved_sav=true\n");
    finish(-1,out);
   }catch(Throwable e){Throwable z=e.getCause()==null?e:e.getCause();out.putString("stream","FAIL_ANDROID_FEATURES "+z.toString()+"\n");finish(0,out);}
  }
